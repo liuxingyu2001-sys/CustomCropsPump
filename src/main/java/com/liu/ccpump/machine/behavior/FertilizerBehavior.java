@@ -20,7 +20,10 @@ import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -46,17 +49,8 @@ public final class FertilizerBehavior implements MachineBehavior {
         if (context.manager().gui().hasViewer(machine.key())) {
             return 0;
         }
-        int slot = fertilizerSlot(context);
-        if (slot < 0) {
-            return 0;
-        }
-        ItemStack source = machine.buffer()[slot];
-        if (source == null || source.getType().isAir()) {
-            return 0;
-        }
-        String itemId = context.manager().plugin().customCrops().getItemManager().id(source);
-        FertilizerConfig fertilizerConfig = Registries.ITEM_TO_FERTILIZER.get(itemId);
-        if (fertilizerConfig == null) {
+        List<FertilizerSlot> slots = fertilizerSlots(context);
+        if (slots.isEmpty()) {
             return 0;
         }
 
@@ -86,41 +80,50 @@ public final class FertilizerBehavior implements MachineBehavior {
 
         int applied = 0;
         for (Candidate candidate : candidates) {
-            if (applied >= context.maxActions() || source.getAmount() <= 0) {
+            if (applied >= context.maxActions()) {
                 break;
             }
             try {
-                if (!canApply(context, candidate, fertilizerConfig)) {
-                    continue;
+                // 每个花盆都从高优先级开始找“自己能用”的肥料：空花盆可能用
+                // before-plant 速度肥，有作物的花盆会自动跳过它去用下一格。
+                for (FertilizerSlot slot : slots) {
+                    ItemStack source = machine.buffer()[slot.index()];
+                    if (source == null || source.getType().isAir() || source.getAmount() <= 0) {
+                        continue;
+                    }
+                    FertilizerConfig fertilizerConfig = slot.config();
+                    if (!canApply(context, candidate, fertilizerConfig)) {
+                        continue;
+                    }
+                    PotBlock pot = candidate.pot();
+                    PotConfig potConfig = pot.config(candidate.state());
+                    if (potConfig == null) {
+                        continue;
+                    }
+                    Fertilizer fertilizer = Fertilizer.builder()
+                            .id(fertilizerConfig.id())
+                            .times(fertilizerConfig.times())
+                            .build();
+                    if (!pot.addFertilizer(candidate.state(), fertilizer)) {
+                        continue;
+                    }
+                    try {
+                        // state 重载会把 hasWater 一起算对，肥料贴图才不会盖掉“缺水”外观
+                        pot.updateBlockAppearance(candidate.location(), candidate.state());
+                    } catch (Throwable throwable) {
+                        context.manager().warn("更新花盆外观失败: " + throwable);
+                    }
+                    source.setAmount(source.getAmount() - 1);
+                    if (source.getAmount() <= 0) {
+                        machine.buffer()[slot.index()] = null;
+                    }
+                    machine.dirty(true);
+                    applied++;
+                    break;
                 }
-                PotBlock pot = candidate.pot();
-                PotConfig potConfig = pot.config(candidate.state());
-                if (potConfig == null) {
-                    continue;
-                }
-                Fertilizer fertilizer = Fertilizer.builder()
-                        .id(fertilizerConfig.id())
-                        .times(fertilizerConfig.times())
-                        .build();
-                if (!pot.addFertilizer(candidate.state(), fertilizer)) {
-                    continue;
-                }
-                try {
-                    // state 重载会把 hasWater 一起算对，肥料贴图才不会盖掉“缺水”外观
-                    pot.updateBlockAppearance(candidate.location(), candidate.state());
-                } catch (Throwable throwable) {
-                    context.manager().warn("更新花盆外观失败: " + throwable);
-                }
-                source.setAmount(source.getAmount() - 1);
-                applied++;
             } catch (Throwable throwable) {
                 context.manager().warn("施肥 " + candidate.location() + " 失败: " + throwable);
             }
-        }
-        // 用完的肥料要清掉空栈：留下 amount=0 的物品会让下一轮永远选中这个空格子，
-        // 机器就再也不会去用下一格里的肥料。
-        if (source.getAmount() <= 0) {
-            machine.buffer()[slot] = null;
         }
         return applied;
     }
@@ -156,7 +159,13 @@ public final class FertilizerBehavior implements MachineBehavior {
                 .orElse(false);
     }
 
-    private int fertilizerSlot(MachineContext context) {
+    /**
+     * 收集可用肥料，并按配置的 fertilizer-priority 排好尝试顺序。
+     *
+     * <p>未配置优先级时按仓储格顺序；配置了就只使用列表里的肥料 ID。
+     */
+    private List<FertilizerSlot> fertilizerSlots(MachineContext context) {
+        List<FertilizerSlot> slots = new ArrayList<>();
         ItemStack[] buffer = context.machine().buffer();
         for (int index = 0; index < buffer.length; index++) {
             ItemStack stack = buffer[index];
@@ -164,11 +173,24 @@ public final class FertilizerBehavior implements MachineBehavior {
                 continue;
             }
             String id = context.manager().plugin().customCrops().getItemManager().id(stack);
-            if (Registries.ITEM_TO_FERTILIZER.get(id) != null) {
-                return index;
+            FertilizerConfig config = id == null ? null : Registries.ITEM_TO_FERTILIZER.get(id);
+            if (config != null) {
+                slots.add(new FertilizerSlot(index, config));
             }
         }
-        return -1;
+        List<String> priority = context.config().options().fertilizerPriority();
+        if (!priority.isEmpty() && !slots.isEmpty()) {
+            Map<String, Integer> rank = new HashMap<>();
+            for (int i = 0; i < priority.size(); i++) {
+                rank.putIfAbsent(priority.get(i).toLowerCase(Locale.ROOT), i);
+            }
+            slots.removeIf(slot -> !rank.containsKey(slot.config().id().toLowerCase(Locale.ROOT)));
+            // List.sort 是稳定排序：同优先级仍保持仓储格顺序。
+            slots.sort(Comparator.comparingInt(
+                    slot -> rank.getOrDefault(slot.config().id().toLowerCase(Locale.ROOT),
+                            Integer.MAX_VALUE)));
+        }
+        return slots;
     }
 
     private static CustomCropsWorld<?> customWorld(MachineContext context) {
@@ -178,5 +200,8 @@ public final class FertilizerBehavior implements MachineBehavior {
 
     private record Candidate(Location location, long distance,
                              PotBlock pot, CustomCropsBlockState state) {
+    }
+
+    private record FertilizerSlot(int index, FertilizerConfig config) {
     }
 }

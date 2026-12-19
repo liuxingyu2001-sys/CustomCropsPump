@@ -36,6 +36,7 @@ public final class CustomCropsPumpPlugin extends JavaPlugin {
     private DataStore dataStore;
     private PumpGui gui;
     private BukkitTask tickTask;
+    private BukkitTask machineTickTask;
     private BukkitTask saveTask;
 
     @Override
@@ -80,12 +81,17 @@ public final class CustomCropsPumpPlugin extends JavaPlugin {
             tickTask.cancel();
             tickTask = null;
         }
+        if (machineTickTask != null) {
+            machineTickTask.cancel();
+            machineTickTask = null;
+        }
         if (saveTask != null) {
             saveTask.cancel();
             saveTask = null;
         }
         // 关服时不要主动关界面：此时玩家正在断开，closeInventory 容易炸
         if (dataStore != null && pumpManager != null) {
+            dataStore.flushAsync();
             dataStore.save(pumpManager, machineManager);
         }
     }
@@ -163,6 +169,10 @@ public final class CustomCropsPumpPlugin extends JavaPlugin {
             tickTask.cancel();
             tickTask = null;
         }
+        if (machineTickTask != null) {
+            machineTickTask.cancel();
+            machineTickTask = null;
+        }
         if (saveTask != null) {
             saveTask.cancel();
             saveTask = null;
@@ -178,15 +188,36 @@ public final class CustomCropsPumpPlugin extends JavaPlugin {
 
     private void startTasks() {
         long interval = Math.max(1L, configManager.tickInterval());
-        tickTask = getServer().getScheduler().runTaskTimer(this, () -> {
-            pumpManager.tick();
-            machineManager.tick();
-        }, interval, interval);
+        tickTask = getServer().getScheduler().runTaskTimer(this,
+                () -> pumpManager.tick(), interval, interval);
+        // 机器按 server tick 调度：每台机器有自己的到期时间并带随机偏移，最细可以铺到单个 tick。
+        // 以前机器跟着 tick-interval 的保底循环每秒才看一次，几百台机器又都在重启后同一 tick 到期。
+        machineTickTask = getServer().getScheduler().runTaskTimer(this,
+                () -> {
+                    long started = System.nanoTime();
+                    try {
+                        machineManager.tick();
+                    } finally {
+                        if (configManager.profiling()) {
+                            machineManager.recordTick(System.nanoTime() - started);
+                        }
+                    }
+                }, 1L, 1L);
 
         long saveInterval = configManager.saveInterval();
         if (saveInterval > 0L) {
             saveTask = getServer().getScheduler().runTaskTimer(this,
-                    () -> dataStore.save(pumpManager, machineManager), saveInterval, saveInterval);
+                    () -> {
+                        long started = System.nanoTime();
+                        if (configManager.asyncSave()) {
+                            dataStore.saveAsync(pumpManager, machineManager);
+                        } else {
+                            dataStore.save(pumpManager, machineManager);
+                        }
+                        if (configManager.profiling()) {
+                            machineManager.recordSave(System.nanoTime() - started);
+                        }
+                    }, saveInterval, saveInterval);
         }
     }
 

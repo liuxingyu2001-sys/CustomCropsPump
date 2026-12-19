@@ -7,12 +7,19 @@ import com.liu.ccpump.data.BlockKey;
 import com.liu.ccpump.data.MachineData;
 import com.liu.ccpump.gui.MachineGui;
 import com.liu.ccpump.listener.MachineDropListener;
+import net.momirealms.customcrops.api.core.Registries;
 import net.momirealms.customcrops.api.core.ExistenceForm;
+import net.momirealms.customcrops.api.core.mechanic.crop.CropConfig;
+import net.momirealms.customcrops.api.core.world.CustomCropsWorld;
+import net.momirealms.customcrops.api.core.world.Pos3;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.Container;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
@@ -22,6 +29,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * 三台机器的生命周期与公共逻辑。
@@ -45,9 +54,16 @@ public final class MachineManager {
 
     private final Map<BlockKey, MachineData> machines = new LinkedHashMap<>();
     private final Map<BlockKey, PendingDrop> pendingDrops = new LinkedHashMap<>();
+    private final List<PendingReplant> pendingReplants = new ArrayList<>();
+    private final List<PendingCleanup> pendingCleanups = new ArrayList<>();
 
     private long tick;
     private long lastValidate;
+    private long profileSamples;
+    private long profileTickTotalNanos;
+    private long profileTickMaxNanos;
+    private long profileSaveCount;
+    private long profileSaveTotalNanos;
 
     public MachineManager(CustomCropsPumpPlugin plugin, ConfigManager config) {
         this.plugin = plugin;
@@ -71,9 +87,59 @@ public final class MachineManager {
         plugin.debug(message);
     }
 
-    /** 把“服务器 tick 数”换算成主循环次数（主循环默认 1 秒一次）。 */
+    // ------------------------------------------------------------------
+    // 轻量性能统计（/ccpump profile）
+    // ------------------------------------------------------------------
+
+    public void recordTick(long nanos) {
+        profileSamples++;
+        profileTickTotalNanos += Math.max(0L, nanos);
+        profileTickMaxNanos = Math.max(profileTickMaxNanos, nanos);
+    }
+
+    public void recordSave(long nanos) {
+        profileSaveCount++;
+        profileSaveTotalNanos += Math.max(0L, nanos);
+    }
+
+    public long profileSamples() {
+        return profileSamples;
+    }
+
+    public double profileTickAverageMicros() {
+        return profileSamples <= 0 ? 0.0D
+                : profileTickTotalNanos / 1000.0D / profileSamples;
+    }
+
+    public double profileTickMaxMicros() {
+        return profileTickMaxNanos / 1000.0D;
+    }
+
+    public long profileSaveCount() {
+        return profileSaveCount;
+    }
+
+    public double profileSaveAverageMillis() {
+        return profileSaveCount <= 0 ? 0.0D
+                : profileSaveTotalNanos / 1_000_000.0D / profileSaveCount;
+    }
+
+    public void resetProfile() {
+        profileSamples = 0;
+        profileTickTotalNanos = 0;
+        profileTickMaxNanos = 0;
+        profileSaveCount = 0;
+        profileSaveTotalNanos = 0;
+    }
+
+    /**
+     * 机器调度已改为每 server tick 跑一次，这里直接返回 tick 数。
+     *
+     * <p>保留方法名是为了让配置项（cycle、validate-interval 等）继续以 tick 为单位，
+     * 不再受 tick-interval 粗粒度循环的取整影响。
+     */
     public long cycles(long ticks) {
-        return Math.max(1L, ticks / Math.max(1L, config.tickInterval()));
+        return Math.max(1L, ticks);
     }
 
     // ------------------------------------------------------------------
@@ -81,7 +147,7 @@ public final class MachineManager {
     // ------------------------------------------------------------------
 
     /** CraftEngine 方块放下后由 {@code MachineBlock} 调进来。 */
-    public void place(Location location, String itemId) {
+    public void place(Location location, String itemId, Player placer) {
         MachineConfig machineConfig = config.machineByItem(itemId);
         if (machineConfig == null) {
             warn("未配置的机器物品 ID: " + itemId);
@@ -92,8 +158,15 @@ public final class MachineManager {
         if (existing != null && existing.typeKey().equals(machineConfig.key())) {
             return;
         }
-        machines.put(key, new MachineData(key, machineConfig.key(),
-                new ItemStack[machineConfig.bufferSlots()], 0, 0, true));
+        MachineData machine = new MachineData(key, machineConfig.key(),
+                new ItemStack[machineConfig.bufferSlots()], 0, 0, true);
+        if (placer != null) {
+            machine.owner(placer.getUniqueId(), placer.getName());
+        }
+        // 新放置的机器也随机错开第一个周期，避免同一秒一大批机器同时扫描。
+        long interval = cycles(machineConfig.cycle());
+        machine.nextTick(tick + (interval <= 1 ? 1 : ThreadLocalRandom.current().nextLong(1, interval + 1)));
+        machines.put(key, machine);
         debug(() -> "放置" + machineConfig.kind().displayName() + " @ " + key);
         if (machineConfig.needsWater()) {
             // 洒水机是水管网络的一个接口：拓扑变了，让相邻水管换模型、水泵重建管网
@@ -109,7 +182,10 @@ public final class MachineManager {
      * 这里只负责仓储内容，避免玩家拆机器时把里面的收获物/肥料一起弄丢。
      */
     public void breakAt(Location location) {
-        BlockKey key = BlockKey.of(location);
+        breakAt(BlockKey.of(location));
+    }
+
+    public void breakAt(BlockKey key) {
         MachineData machine = machines.remove(key);
         gui.closeViewers(key);
         if (machine == null) {
@@ -121,11 +197,11 @@ public final class MachineManager {
             plugin.pumpManager().invalidateNetworks();
             plugin.pumpManager().schedulePipeRefresh(key);
         }
-        World world = location.getWorld();
+        World world = Bukkit.getWorld(key.world());
         if (world == null) {
             return;
         }
-        Location dropAt = location.clone().add(0.5D, 0.5D, 0.5D);
+        Location dropAt = key.toLocation(world).add(0.5D, 0.5D, 0.5D);
         for (ItemStack stack : machine.buffer()) {
             if (stack == null || stack.getType().isAir() || stack.getAmount() <= 0) {
                 continue;
@@ -148,12 +224,51 @@ public final class MachineManager {
         return machines.get(key);
     }
 
+    /** 命令/调试用：传坐标，记录丢了也会按 CustomCrops 方块 ID 补登记。 */
+    public MachineData machineAt(Location location) {
+        return ensure(location);
+    }
+
     public void interact(Player player, Location location) {
         MachineData machine = ensure(location);
         if (machine == null) {
             return;
         }
+        if (!canUse(player, machine)) {
+            config.messages().send(player, "machine-not-owner");
+            return;
+        }
+        // 玩家刚打开或操作过，取消空闲退避，下一 tick 就重新评估（例如刚清完仓储）。
+        machine.idleStreak(0);
+        machine.nextTick(Math.min(machine.nextTick(), tick + 1));
         gui.open(player, machine);
+    }
+
+    /** 归属 + 信任名单 + 全局 use 权限的统一检查。旧机器没有主人时保持公开。 */
+    public boolean canUse(Player player, MachineData machine) {
+        if (player == null || machine == null) {
+            return false;
+        }
+        if (player.hasPermission("customcropspump.admin")
+                || player.hasPermission("customcropspump.bypass")) {
+            return true;
+        }
+        if (!config.ownershipEnabled() || machine.owner() == null) {
+            return player.hasPermission("customcropspump.use");
+        }
+        return machine.isTrusted(player.getUniqueId())
+                && player.hasPermission("customcropspump.use");
+    }
+
+    public boolean canUse(Player player, Location location) {
+        if (player == null) {
+            return false;
+        }
+        MachineData machine = machines.get(BlockKey.of(location));
+        if (machine == null) {
+            return true;
+        }
+        return canUse(player, machine);
     }
 
     /**
@@ -218,6 +333,8 @@ public final class MachineManager {
         }
         machine = new MachineData(key, machineConfig.key(),
                 new ItemStack[machineConfig.bufferSlots()], 0, 0, true);
+        long interval = cycles(machineConfig.cycle());
+        machine.nextTick(tick + (interval <= 1 ? 1 : ThreadLocalRandom.current().nextLong(1, interval + 1)));
         machines.put(key, machine);
         debug(() -> "补登记机器 @ " + key);
         return machine;
@@ -245,6 +362,8 @@ public final class MachineManager {
             validate();
         }
         sweepPendingDrops();
+        tickReplants();
+        tickCleanups();
     }
 
     private void tickMachine(MachineData machine) {
@@ -261,16 +380,22 @@ public final class MachineManager {
         }
         BlockKey key = machine.key();
         if (!world.isChunkLoaded(key.x() >> 4, key.z() >> 4)) {
+            machine.statusReason("chunk-unloaded");
             return;
         }
-        machine.nextTick(tick + cycles(machineConfig.cycle()));
+        long interval = cycles(machineConfig.cycle());
+        machine.nextTick(tick + interval);
         if (!machine.enabled()) {
+            applyStatus(machine, machineConfig, "disabled");
             return;
         }
         // 界面开着的时候以界面为准，先把玩家刚放进去的肥料等同步回机器。
         gui.syncFromView(machine);
+        pushToAdjacent(machine, machineConfig);
         int budget = budget(machine, machineConfig);
         if (budget <= 0) {
+            applyStatus(machine, machineConfig, "no-charge");
+            machine.idleStreak(0);
             return;
         }
         MachineBehavior behavior = MachineBehaviors.of(machineConfig.kind());
@@ -280,8 +405,78 @@ public final class MachineManager {
         int actions = behavior.run(new MachineContext(this, machine, machineConfig, world, tick,
                 Math.min(budget, machineConfig.maxPerCycle())));
         if (actions > 0) {
-            consume(machine, machineConfig, actions);
+            int fuelUsed = consume(machine, machineConfig, actions);
+            machine.recordWork(actions, fuelUsed);
+            applyStatus(machine, machineConfig, "working");
+            return;
         }
+
+        String reason = idleReason(machine, machineConfig);
+        applyStatus(machine, machineConfig, reason);
+        if (config.idleBackoff() && "no-target".equals(reason)) {
+            int streak = machine.idleStreak() + 1;
+            machine.idleStreak(streak);
+            if (streak >= 3) {
+                int shift = Math.min(3, streak - 2);
+                long delay = Math.min(interval * (1L << shift), Math.max(interval, 200L));
+                machine.nextTick(tick + delay);
+            }
+        } else {
+            machine.idleStreak(0);
+        }
+    }
+
+    /** 给 GUI / 状态提示用的空闲原因；只在确实没做任何动作时调用。 */
+    private String idleReason(MachineData machine, MachineConfig machineConfig) {
+        return switch (machineConfig.kind()) {
+            case SPRINKLER -> machine.water() <= 0 ? "no-water" : "no-target";
+            case FERTILIZER -> hasFertilizer(machine) ? "no-target" : "no-fertilizer";
+            case HARVESTER -> machineConfig.options().pauseWhenFull() && machine.isFull()
+                    ? "buffer-full" : "no-target";
+        };
+    }
+
+    private boolean hasFertilizer(MachineData machine) {
+        for (ItemStack stack : machine.buffer()) {
+            if (stack == null || stack.getType().isAir() || stack.getAmount() <= 0) {
+                continue;
+            }
+            try {
+                String id = plugin.customCrops().getItemManager().id(stack);
+                if (id != null && Registries.ITEM_TO_FERTILIZER.get(id) != null) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private void applyStatus(MachineData machine, MachineConfig machineConfig, String reason) {
+        String previous = machine.statusReason();
+        machine.statusReason(reason);
+        if (reason.equals(previous) || !isProblemStatus(reason)
+                || !machineConfig.options().notifyOwner() || machine.owner() == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!machine.canNotify(now, config.notifyCooldownMillis())) {
+            return;
+        }
+        Player owner = Bukkit.getPlayer(machine.owner());
+        if (owner == null || !owner.isOnline()) {
+            return;
+        }
+        config.messages().send(owner, "machine-status-notify",
+                "machine", machineConfig.kind().displayName(),
+                "reason", config.messages().text("machine-status-" + reason));
+        machine.markNotified(now);
+    }
+
+    private static boolean isProblemStatus(String reason) {
+        return "no-charge".equals(reason) || "no-water".equals(reason)
+                || "buffer-full".equals(reason) || "no-fertilizer".equals(reason);
     }
 
     /** 本周期还能做几次动作：动力 / 每次消耗，向下取整。 */
@@ -293,11 +488,13 @@ public final class MachineManager {
         return machine.charge() / perAction;
     }
 
-    public void consume(MachineData machine, MachineConfig machineConfig, int actions) {
+    public int consume(MachineData machine, MachineConfig machineConfig, int actions) {
         if (machineConfig.infiniteCharge() || actions <= 0) {
-            return;
+            return 0;
         }
-        machine.charge(Math.max(0, machine.charge() - actions * machineConfig.chargePerAction()));
+        int before = machine.charge();
+        machine.charge(Math.max(0, before - actions * machineConfig.chargePerAction()));
+        return Math.max(0, before - machine.charge());
     }
 
     /** 定期校验方块还在不在（爆炸、WorldEdit、别的插件拆掉的情况）。 */
@@ -353,6 +550,7 @@ public final class MachineManager {
         if (stack == null || stack.getType().isAir()) {
             return;
         }
+        machine.dirty(true);
         ItemStack leftover;
         if (gui.hasViewer(machine.key())) {
             leftover = gui.insertIntoView(machine, stack);
@@ -365,6 +563,248 @@ public final class MachineManager {
                 dropAt(world, machine.key().toLocation(world).add(0.5D, 1.0D, 0.5D), leftover);
             }
         }
+    }
+
+    /**
+     * 把仓储里的物品推到六个方向相邻的容器（箱子、桶、漏斗等）。
+     *
+     * <p>界面开着时直接跳过：界面是同一份数据的第二个视图，机器这边偷偷移走物品会被
+     * 下一轮的 {@code syncFromView} 又写回来，造成复制。自动输出只处理真实仓储。
+     */
+    private void pushToAdjacent(MachineData machine, MachineConfig machineConfig) {
+        if (!machineConfig.options().autoOutput() || !machineConfig.hasBuffer()
+                || gui.hasViewer(machine.key())) {
+            return;
+        }
+        World world = Bukkit.getWorld(machine.key().world());
+        if (world == null) {
+            return;
+        }
+        Location center = machine.key().toLocation(world);
+        int[][] offsets = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        boolean movedAny = false;
+        ItemStack[] buffer = machine.buffer();
+        for (int[] offset : offsets) {
+            Block block = world.getBlockAt(center.getBlockX() + offset[0],
+                    center.getBlockY() + offset[1], center.getBlockZ() + offset[2]);
+            if (!(block.getState() instanceof Container container)) {
+                continue;
+            }
+            Inventory inventory = container.getInventory();
+            for (int index = 0; index < buffer.length; index++) {
+                ItemStack stack = buffer[index];
+                if (stack == null || stack.getType().isAir() || stack.getAmount() <= 0) {
+                    continue;
+                }
+                ItemStack offered = stack.clone();
+                Map<Integer, ItemStack> leftover = inventory.addItem(offered);
+                int left = 0;
+                for (ItemStack rest : leftover.values()) {
+                    left += rest.getAmount();
+                }
+                int moved = stack.getAmount() - left;
+                if (moved <= 0) {
+                    continue;
+                }
+                if (left <= 0) {
+                    buffer[index] = null;
+                } else {
+                    stack.setAmount(left);
+                }
+                movedAny = true;
+            }
+        }
+        if (movedAny) {
+            machine.dirty(true);
+        }
+    }
+
+    /**
+     * 收割成功后登记一次自动补种。CustomCrops 的掉落动作会晚一两个 tick 才把种子
+     * 送进仓储，所以不在这里立刻找种子，而是几 tick 后带着重试地找。
+     */
+    public void scheduleReplant(Location location, MachineData machine, CropConfig cropConfig) {
+        if (machine == null || cropConfig == null || cropConfig.seeds() == null
+                || cropConfig.seeds().isEmpty()) {
+            return;
+        }
+        BlockKey locationKey = BlockKey.of(location);
+        pendingReplants.removeIf(pending -> pending.location().equals(locationKey));
+        pendingReplants.add(new PendingReplant(machine.key(), locationKey, cropConfig.id(),
+                List.copyOf(cropConfig.seeds()), tick + 5, 0));
+    }
+
+    /**
+     * 登记一次“收割后延迟清理”。不直接排 Bukkit 任务，由每 tick 的机器主循环
+     * 批量处理，避免几百台机器收割时一秒排上百个调度任务。
+     *
+     * <p>延迟 2 tick：CustomCrops 的随机 tick 是异步的，它把 point 写到下一阶段后
+     * 才排主线程的 sync 任务去换模型/执行 grow-actions。收割机刚好抢在它前面时，
+     * 这个 sync 任务要等下一 tick 才会执行，清理必须比它更晚。
+     */
+    public void scheduleCleanup(World world, Pos3 pos, Set<String> expected) {
+        if (world == null || expected == null || expected.isEmpty()) {
+            return;
+        }
+        pendingCleanups.add(new PendingCleanup(world.getName(), pos, Set.copyOf(expected), tick + 2));
+    }
+
+    private void tickCleanups() {
+        if (pendingCleanups.isEmpty()) {
+            return;
+        }
+        Iterator<PendingCleanup> iterator = pendingCleanups.iterator();
+        while (iterator.hasNext()) {
+            PendingCleanup pending = iterator.next();
+            if (pending.due() > tick) {
+                continue;
+            }
+            iterator.remove();
+            World world = Bukkit.getWorld(pending.world());
+            if (world == null) {
+                continue;
+            }
+            try {
+                Pos3 pos = pending.pos();
+                if (!world.isChunkLoaded(pos.x() >> 4, pos.z() >> 4)) {
+                    continue;
+                }
+                CustomCropsWorld<?> customWorld = plugin.customCrops().getWorldManager()
+                        .getWorld(world).orElse(null);
+                if (customWorld == null || customWorld.getLoadedBlockState(pos).isPresent()) {
+                    continue;
+                }
+                Location location = pos.toLocation(world);
+                String blockId = plugin.customCrops().getItemManager()
+                        .id(location, ExistenceForm.BLOCK);
+                if (blockId == null || !pending.expected().contains(blockId)) {
+                    continue;
+                }
+                plugin.customCrops().getItemManager().remove(location, ExistenceForm.ANY);
+                customWorld.removeBlockState(pos);
+                debug(() -> "收割机清掉延迟回写的方块 " + blockId + " @" + location);
+            } catch (Throwable throwable) {
+                warn("清理收割后的延迟回写失败: " + throwable);
+            }
+        }
+    }
+
+    private void tickReplants() {
+        if (pendingReplants.isEmpty()) {
+            return;
+        }
+        List<PendingReplant> retries = new ArrayList<>();
+        Iterator<PendingReplant> iterator = pendingReplants.iterator();
+        while (iterator.hasNext()) {
+            PendingReplant pending = iterator.next();
+            if (pending.due() > tick) {
+                continue;
+            }
+            iterator.remove();
+            try {
+                if (!tryReplant(pending) && pending.attempts() + 1 < 6) {
+                    retries.add(pending.retry(tick + 2));
+                }
+            } catch (Throwable throwable) {
+                warn("自动补种 " + pending.location() + " 失败: " + throwable);
+            }
+        }
+        pendingReplants.addAll(retries);
+    }
+
+    /** @return true 表示这件事已经结束（成功/被占/机器没了），false 表示稍后再试。 */
+    private boolean tryReplant(PendingReplant pending) {
+        MachineData machine = machines.get(pending.machineKey());
+        if (machine == null) {
+            return true;
+        }
+        World world = Bukkit.getWorld(pending.location().world());
+        if (world == null) {
+            return true;
+        }
+        BlockKey locationKey = pending.location();
+        if (!world.isChunkLoaded(locationKey.x() >> 4, locationKey.z() >> 4)) {
+            return true;
+        }
+        Location location = locationKey.toLocation(world);
+        CustomCropsWorld<?> customWorld = plugin.customCrops().getWorldManager()
+                .getWorld(world).orElse(null);
+        if (customWorld == null) {
+            return false;
+        }
+        Pos3 pos = Pos3.from(location);
+        if (customWorld.getLoadedBlockState(pos).isPresent()) {
+            return true;
+        }
+        if (!location.getBlock().getType().isAir() || gui.hasViewer(machine.key())) {
+            return false;
+        }
+        ItemStack seed = takeSeed(machine, pending.seedIds());
+        if (seed == null) {
+            return false;
+        }
+        boolean placed;
+        try {
+            placed = plugin.customCrops().getAPI().placeCrop(location, pending.cropId(), 0);
+        } catch (Throwable throwable) {
+            placed = false;
+        }
+        if (!placed) {
+            ItemStack leftover = machine.add(seed);
+            if (leftover != null && leftover.getAmount() > 0) {
+                dropAt(world, location.clone().add(0.5D, 1.0D, 0.5D), leftover);
+            }
+            machine.dirty(true);
+            return true;
+        }
+        machine.dirty(true);
+        debug(() -> "自动补种 " + pending.cropId() + " @" + location);
+        return true;
+    }
+
+    private ItemStack takeSeed(MachineData machine, List<String> seedIds) {
+        for (int index = 0; index < machine.buffer().length; index++) {
+            ItemStack stack = machine.buffer()[index];
+            if (stack == null || stack.getType().isAir() || stack.getAmount() <= 0) {
+                continue;
+            }
+            String id;
+            try {
+                id = plugin.customCrops().getItemManager().id(stack);
+            } catch (Throwable throwable) {
+                return null;
+            }
+            if (!matchesSeed(id, seedIds)) {
+                continue;
+            }
+            ItemStack seed = stack.clone();
+            seed.setAmount(1);
+            if (stack.getAmount() <= 1) {
+                machine.buffer()[index] = null;
+            } else {
+                stack.setAmount(stack.getAmount() - 1);
+            }
+            machine.dirty(true);
+            return seed;
+        }
+        return null;
+    }
+
+    private static boolean matchesSeed(String itemId, List<String> seedIds) {
+        if (itemId == null || seedIds == null) {
+            return false;
+        }
+        String actual = itemId.toLowerCase(Locale.ROOT);
+        for (String raw : seedIds) {
+            if (raw == null) {
+                continue;
+            }
+            String wanted = raw.trim().toLowerCase(Locale.ROOT);
+            if (wanted.equals(actual) || (!wanted.contains(":") && actual.endsWith(":" + wanted))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void dropAt(World world, Location location, ItemStack stack) {
@@ -473,6 +913,13 @@ public final class MachineManager {
         if (machineConfig != null && machine.bufferSlots() != machineConfig.bufferSlots()) {
             machine.resize(machineConfig.bufferSlots());
         }
+        // 旧数据没有给 nextTick 存值，加载后默认 0；不处理的话重启后的第一 tick
+        // 八百多台机器会一起到期扫描。这里给每台一个随机首周期，之后维持各自的相位。
+        if (machine.nextTick() <= 0 && machineConfig != null) {
+            long interval = cycles(machineConfig.cycle());
+            machine.nextTick(tick + (interval <= 1 ? 1
+                    : ThreadLocalRandom.current().nextLong(1, interval + 1)));
+        }
         machines.put(machine.key(), machine);
     }
 
@@ -484,6 +931,7 @@ public final class MachineManager {
                 continue;
             }
             List<ItemStack> overflow = machine.resize(machineConfig.bufferSlots());
+            machine.dirty(true);
             World world = Bukkit.getWorld(machine.key().world());
             if (world == null || overflow.isEmpty()) {
                 continue;
@@ -501,5 +949,15 @@ public final class MachineManager {
     }
 
     private record PendingDrop(MachineData machine, long expires) {
+    }
+
+    private record PendingReplant(BlockKey machineKey, BlockKey location, String cropId,
+                                  List<String> seedIds, long due, int attempts) {
+        PendingReplant retry(long nextDue) {
+            return new PendingReplant(machineKey, location, cropId, seedIds, nextDue, attempts + 1);
+        }
+    }
+
+    private record PendingCleanup(String world, Pos3 pos, Set<String> expected, long due) {
     }
 }

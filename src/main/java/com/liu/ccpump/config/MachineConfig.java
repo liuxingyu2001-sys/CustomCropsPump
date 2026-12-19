@@ -1,5 +1,8 @@
 package com.liu.ccpump.config;
 
+import java.util.List;
+import java.util.Locale;
+
 /**
  * 一台机器的完整配置。
  *
@@ -20,7 +23,8 @@ public record MachineConfig(
         int bufferSlots,
         boolean acceptsInput,
         Water water,
-        Targets targets
+        Targets targets,
+        Options options
 ) {
 
     /**
@@ -49,6 +53,50 @@ public record MachineConfig(
      * @param farmland     原版耕地补水（洒水机）
      */
     public record Targets(boolean customCrops, boolean vanillaCrops, boolean farmland) {
+    }
+
+    /**
+     * 玩家体验相关开关与过滤规则。用不到的字段保持默认值即可。
+     *
+     * @param pauseWhenFull    仓储放不下后停止收割，不再把多出来的物品掉在地上
+     * @param autoOutput       每个周期结束后尝试把仓储输出到相邻容器
+     * @param autoReplant      收割后消耗仓储存放的种子自动补种
+     * @param notifyOwner      状态变化时提示在线的机器主人
+     * @param cropWhitelist    CustomCrops 作物 ID 白名单；空 = 不过滤
+     * @param cropBlacklist    CustomCrops 作物 ID 黑名单
+     * @param fertilizerPriority 施肥机优先使用的肥料 ID 顺序；空 = 按仓储格顺序
+     */
+    public record Options(
+            boolean pauseWhenFull,
+            boolean autoOutput,
+            boolean autoReplant,
+            boolean notifyOwner,
+            List<String> cropWhitelist,
+            List<String> cropBlacklist,
+            List<String> fertilizerPriority
+    ) {
+        public static final Options DEFAULT = new Options(
+                true, false, false, true, List.of(), List.of(), List.of());
+
+        public Options {
+            cropWhitelist = cropWhitelist == null ? List.of() : List.copyOf(cropWhitelist);
+            cropBlacklist = cropBlacklist == null ? List.of() : List.copyOf(cropBlacklist);
+            fertilizerPriority = fertilizerPriority == null ? List.of() : List.copyOf(fertilizerPriority);
+        }
+
+        /** 只按完整 ID 比较，避免把另一命名空间的相似 ID 当成白名单。 */
+        public boolean allowsCrop(String id) {
+            if (id == null) {
+                return false;
+            }
+            String normalized = id.toLowerCase(Locale.ROOT);
+            if (!cropWhitelist.isEmpty() && cropWhitelist.stream()
+                    .noneMatch(allowed -> allowed.toLowerCase(Locale.ROOT).equals(normalized))) {
+                return false;
+            }
+            return cropBlacklist.stream()
+                    .noneMatch(blocked -> blocked.toLowerCase(Locale.ROOT).equals(normalized));
+        }
     }
 
     /** 动力无限：不消耗燃料，界面里也不显示投放槽。 */

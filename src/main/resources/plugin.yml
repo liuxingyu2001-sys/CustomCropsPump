@@ -26,3 +26,6 @@ permissions:
   customcropspump.use:
     description: 使用水泵与水管
     default: true
+  customcropspump.bypass:
+    description: 跳过机器归属检查（给管理员/受信任的自动化账号）
+    default: false

@@ -16,10 +16,12 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +39,11 @@ public final class ConfigManager {
     private long validateInterval = 1200L;
     private long networkCacheTicks = 100L;
     private boolean debug;
+    private boolean ownershipEnabled = true;
+    private boolean idleBackoff = true;
+    private boolean asyncSave = true;
+    private boolean profiling = true;
+    private long notifyCooldownMillis = 30000L;
 
     private boolean packAutoInstall = true;
     private boolean packOverwrite;
@@ -77,6 +84,12 @@ public final class ConfigManager {
         validateInterval = Math.max(0L, config.getLong("validate-interval", 1200L));
         networkCacheTicks = Math.max(1L, config.getLong("network-cache-ticks", 100L));
         debug = config.getBoolean("debug", false);
+        ownershipEnabled = config.getBoolean("ownership.enabled", true);
+        idleBackoff = config.getBoolean("performance.idle-backoff", true);
+        asyncSave = config.getBoolean("performance.async-save", true);
+        profiling = config.getBoolean("performance.profile", true);
+        notifyCooldownMillis = Math.max(1000L,
+                config.getLong("ownership.notify-cooldown-seconds", 30L) * 1000L);
 
         packAutoInstall = config.getBoolean("craftengine-pack.auto-install", true);
         packOverwrite = config.getBoolean("craftengine-pack.overwrite", false);
@@ -257,8 +270,33 @@ public final class ConfigManager {
                 sec.getBoolean("custom-crops", kind != MachineKind.SPRINKLER),
                 sec.getBoolean("vanilla-crops", kind == MachineKind.HARVESTER),
                 sec.getBoolean("farmland", kind == MachineKind.SPRINKLER));
+        MachineConfig.Options options = new MachineConfig.Options(
+                sec.getBoolean("pause-when-full", true),
+                sec.getBoolean("auto-output", false),
+                sec.getBoolean("auto-replant", false),
+                sec.getBoolean("notify-owner", true),
+                normalizeIds(sec.getStringList("crop-whitelist")),
+                normalizeIds(sec.getStringList("crop-blacklist")),
+                normalizeIds(sec.getStringList("fertilizer-priority")));
         return new MachineConfig(key, kind, item, radius, verticalRadius, cycle, maxPerCycle,
-                chargeCapacity, chargePerAction, bufferSlots, acceptsInput, water, targets);
+                chargeCapacity, chargePerAction, bufferSlots, acceptsInput, water, targets, options);
+    }
+
+    private static List<String> normalizeIds(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        List<String> ids = new ArrayList<>();
+        for (String value : raw) {
+            if (value == null) {
+                continue;
+            }
+            String id = value.trim().toLowerCase(Locale.ROOT);
+            if (!id.isEmpty() && !ids.contains(id)) {
+                ids.add(id);
+            }
+        }
+        return List.copyOf(ids);
     }
 
     private MachineConfig.Water parseWater(ConfigurationSection sec) {
@@ -281,13 +319,16 @@ public final class ConfigManager {
         return switch (kind) {
             case HARVESTER -> new MachineConfig("harvester", kind, "ccpump:harvester",
                     4, 2, 40, 6, 2400, 2, 18, false,
-                    MachineConfig.Water.NONE, new MachineConfig.Targets(true, true, false));
+                    MachineConfig.Water.NONE, new MachineConfig.Targets(true, true, false),
+                    MachineConfig.Options.DEFAULT);
             case SPRINKLER -> new MachineConfig("sprinkler_machine", kind, "ccpump:sprinkler_machine",
                     3, 1, 40, 8, 1200, 1, 0, false,
-                    defaultWater(), new MachineConfig.Targets(false, false, true));
+                    defaultWater(), new MachineConfig.Targets(false, false, true),
+                    MachineConfig.Options.DEFAULT);
             case FERTILIZER -> new MachineConfig("fertilizer_machine", kind, "ccpump:fertilizer_machine",
                     3, 1, 100, 4, 1600, 4, 9, true,
-                    MachineConfig.Water.NONE, new MachineConfig.Targets(true, false, false));
+                    MachineConfig.Water.NONE, new MachineConfig.Targets(true, false, false),
+                    MachineConfig.Options.DEFAULT);
         };
     }
 
@@ -497,6 +538,26 @@ public final class ConfigManager {
 
     public boolean packOverwrite() {
         return packOverwrite;
+    }
+
+    public boolean ownershipEnabled() {
+        return ownershipEnabled;
+    }
+
+    public boolean idleBackoff() {
+        return idleBackoff;
+    }
+
+    public boolean asyncSave() {
+        return asyncSave;
+    }
+
+    public boolean profiling() {
+        return profiling;
+    }
+
+    public long notifyCooldownMillis() {
+        return notifyCooldownMillis;
     }
 
     /** 全部机器配置（按配置顺序）。 */

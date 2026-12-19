@@ -36,19 +36,24 @@ public final class MachineArea {
                                 Consumer<int[]> visitor) {
         int horizontal = Math.max(1, radius);
         int vertical = Math.max(0, verticalRadius);
+        int minY = world.getMinHeight();
+        int maxY = world.getMaxHeight();
+        int centerY = center.y();
         for (int dx = -horizontal; dx <= horizontal; dx++) {
-            for (int dy = -vertical; dy <= vertical; dy++) {
-                for (int dz = -horizontal; dz <= horizontal; dz++) {
+            int x = center.x() + dx;
+            for (int dz = -horizontal; dz <= horizontal; dz++) {
+                int z = center.z() + dz;
+                // 区块加载判断从“每个方块一次”提到“每一列一次”，对 7×7×3 的
+                // 洒水机是 147 次降到 49 次；未加载的区块整列直接跳过。
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                    continue;
+                }
+                for (int dy = -vertical; dy <= vertical; dy++) {
                     if (dx == 0 && dy == 0 && dz == 0) {
                         continue;
                     }
-                    int x = center.x() + dx;
-                    int z = center.z() + dz;
-                    if (!world.isChunkLoaded(x >> 4, z >> 4)) {
-                        continue;
-                    }
-                    int y = center.y() + dy;
-                    if (y < world.getMinHeight() || y >= world.getMaxHeight()) {
+                    int y = centerY + dy;
+                    if (y < minY || y >= maxY) {
                         continue;
                     }
                     visitor.accept(new int[]{x, y, z});

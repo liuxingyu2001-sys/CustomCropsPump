@@ -2,6 +2,10 @@ package com.liu.ccpump.data;
 
 import org.bukkit.inventory.ItemStack;
 
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.UUID;
+
 /**
  * 一台机器的运行时状态。
  *
@@ -22,8 +26,27 @@ public final class MachineData {
     private long nextTick;
     private long lastSourceCheck = -1L;
     private boolean sourceAvailable;
+    private boolean hasCachedSource;
+    private int cachedSourceX;
+    private int cachedSourceY;
+    private int cachedSourceZ;
     /** 上一次被水管网络灌水的时间（毫秒）。有管网供水时就不再从本地水源抽水。 */
     private long lastNetworkFill;
+    /** 放置者；旧数据和系统补登记的机器可以没有主人。 */
+    private UUID owner;
+    private String ownerName;
+    private final Set<UUID> trusted = new LinkedHashSet<>();
+    /** 累计完成次数（收割株数 / 浇灌目标数 / 施肥次数）和累计消耗动力。 */
+    private long totalActions;
+    private long totalFuelUsed;
+    private long lastWorkAt;
+    private int lastActions;
+    /** 最近一次计算出的空闲原因，由 MachineManager 每周期刷新。 */
+    private String statusReason = "idle";
+    private int idleStreak;
+    private long lastNotifyAt;
+    /** 内存态脏标记，供增量/异步存档使用。 */
+    private boolean dirty = true;
 
     public MachineData(BlockKey key, String typeKey, ItemStack[] buffer,
                        int charge, int water, boolean enabled) {
@@ -49,6 +72,7 @@ public final class MachineData {
 
     public void charge(int value) {
         this.charge = Math.max(0, value);
+        this.dirty = true;
     }
 
     public int water() {
@@ -57,6 +81,7 @@ public final class MachineData {
 
     public void water(int value) {
         this.water = Math.max(0, value);
+        this.dirty = true;
     }
 
     public boolean enabled() {
@@ -65,6 +90,7 @@ public final class MachineData {
 
     public void enabled(boolean value) {
         this.enabled = value;
+        this.dirty = true;
     }
 
     public long nextTick() {
@@ -91,12 +117,159 @@ public final class MachineData {
         this.sourceAvailable = value;
     }
 
+    public boolean hasCachedSource() {
+        return hasCachedSource;
+    }
+
+    public int cachedSourceX() {
+        return cachedSourceX;
+    }
+
+    public int cachedSourceY() {
+        return cachedSourceY;
+    }
+
+    public int cachedSourceZ() {
+        return cachedSourceZ;
+    }
+
+    public void cachedSource(int x, int y, int z) {
+        this.cachedSourceX = x;
+        this.cachedSourceY = y;
+        this.cachedSourceZ = z;
+        this.hasCachedSource = true;
+    }
+
+    public void clearCachedSource() {
+        this.hasCachedSource = false;
+    }
+
     public long lastNetworkFill() {
         return lastNetworkFill;
     }
 
     public void lastNetworkFill(long millis) {
         this.lastNetworkFill = millis;
+    }
+
+    public UUID owner() {
+        return owner;
+    }
+
+    public String ownerName() {
+        return ownerName;
+    }
+
+    public void owner(UUID uuid, String name) {
+        this.owner = uuid;
+        this.ownerName = name;
+        this.dirty = true;
+    }
+
+    public boolean isTrusted(UUID uuid) {
+        return uuid != null && (uuid.equals(owner) || trusted.contains(uuid));
+    }
+
+    public boolean isTrusted(UUID uuid, boolean admin) {
+        if (admin || owner == null) {
+            return true;
+        }
+        return isTrusted(uuid);
+    }
+
+    public Set<UUID> trusted() {
+        return Set.copyOf(trusted);
+    }
+
+    public void trusted(Set<UUID> uuids) {
+        trusted.clear();
+        if (uuids != null) {
+            trusted.addAll(uuids);
+        }
+        this.dirty = true;
+    }
+
+    public boolean trust(UUID uuid) {
+        boolean changed = trusted.add(uuid);
+        if (changed) {
+            dirty = true;
+        }
+        return changed;
+    }
+
+    public boolean untrust(UUID uuid) {
+        boolean changed = trusted.remove(uuid);
+        if (changed) {
+            dirty = true;
+        }
+        return changed;
+    }
+
+    public long totalActions() {
+        return totalActions;
+    }
+
+    public long totalFuelUsed() {
+        return totalFuelUsed;
+    }
+
+    public void restoreStats(long actions, long fuelUsed) {
+        this.totalActions = Math.max(0L, actions);
+        this.totalFuelUsed = Math.max(0L, fuelUsed);
+    }
+
+    public long lastWorkAt() {
+        return lastWorkAt;
+    }
+
+    public int lastActions() {
+        return lastActions;
+    }
+
+    public void recordWork(int actions, int fuel) {
+        if (actions <= 0) {
+            return;
+        }
+        this.lastActions = actions;
+        this.totalActions += actions;
+        this.totalFuelUsed += Math.max(0, fuel);
+        this.lastWorkAt = System.currentTimeMillis();
+        this.idleStreak = 0;
+        this.dirty = true;
+    }
+
+    public String statusReason() {
+        return statusReason;
+    }
+
+    public void statusReason(String reason) {
+        if (reason != null && !reason.equals(this.statusReason)) {
+            this.statusReason = reason;
+        }
+    }
+
+    public int idleStreak() {
+        return idleStreak;
+    }
+
+    public void idleStreak(int value) {
+        this.idleStreak = Math.max(0, value);
+    }
+
+    public boolean canNotify(long now, long cooldownMillis) {
+        return now - lastNotifyAt >= cooldownMillis;
+    }
+
+    public void markNotified(long now) {
+        this.lastNotifyAt = now;
+    }
+
+    public boolean dirty() {
+        return dirty;
+    }
+
+    public void dirty(boolean value) {
+        this.dirty = value;
     }
 
     public ItemStack[] buffer() {
@@ -188,6 +361,19 @@ public final class MachineData {
             }
         }
         return false;
+    }
+
+    /** 每个格子都堆到了上限；只要还有空格或未堆满的格子就返回 false。 */
+    public boolean isFull() {
+        if (buffer.length == 0) {
+            return false;
+        }
+        for (ItemStack stored : buffer) {
+            if (isBlank(stored) || stored.getAmount() < stored.getMaxStackSize()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 丢弃仓储区里的全部内容（拆机器时用）。 */

@@ -10,6 +10,14 @@
 - **收割机**：自动收割范围内成熟的 CustomCrops 作物与原版作物，收获物进机器仓储
 - **洒水机**：自带水箱，给范围内的 CustomCrops 花盆补水，顺带给原版耕地保湿
 - **施肥机**：把仓储里的 CustomCrops 肥料施给范围内的花盆（尊重花盆白名单与施肥规则）
+- **机器归属与信任名单**：新放置的机器归放置者，`/ccpump trust` 可授权朋友；旧机器保持公开
+- **状态一目了然**：界面显示具体空闲原因、还能处理几次、最近处理数量与累计统计
+- **仓储满自动暂停**：不再继续耗电收割并把多出来的东西掉在脚下；可选相邻容器自动输出
+- **可选自动补种**：用机器仓储里的种子在收割后补回原位（默认关闭）
+- **收割/施肥规则**：作物白名单/黑名单、施肥优先级；管网供水按周期轮换，缺水不再总饿死末尾设备
+- **工作范围预览**：`/ccpump preview` 用粒子描出范围 10 秒
+- **管理员工具**：`list / stats / inspect / tp / remove / profile`
+- **性能**：机器调度按 server tick 错峰、空闲退避、单次遍历、水源位置缓存、异步快照存档
 - 水泵、水管、三台机器**都是真实方块**（CraftEngine 自定义方块），有碰撞箱、能挡水，
   和 CustomCrops 的方块状态完全无关
 - 独立插件，**不修改** CustomCrops 源码，也不占用 CustomCrops 的方块状态
@@ -216,8 +224,17 @@
 > 也不会占用“每批最多 6 株”的名额，机器会继续处理其它作物。
 > 作物因为缺水/季节不对停在最后一段外观时，收割机同样会收（以前会一直等 `max-points`）。
 
-**收割后不会自动补种**，需要玩家自己重新种。甜浆果只摘果子、灌木保留；
-其余作物被收割就是从田里消失，掉落（含种子）全部进机器仓储。
+> **不会把成熟作物留成巨型作物**：CustomCrops 常把巨型变异写在 `max-points` 的
+> `grow-actions` 里（例如本服菠萝的最后模型阶段是 point 3，point 4 有 0.5% 概率变成
+> `gigantic_pineapple`）。成熟作物因为每批数量/动力/距离排队还没轮到收割时，收割机
+> 会把它的内部点直接钉在 `max-points`，让 CustomCrops 跳过后续生长；收割后还会延迟
+> 一 tick 清掉已经排队、晚执行的换模型/变异回写。若作用范围内已经变异出巨型作物，
+> 会还原成成熟作物并按正常作物的掉落表收走，**不产出巨型方块物品**。
+> 想正常保留巨型变异玩法，请关掉或收起旁边的收割机（没开/没电的收割机不会执行这一步）。
+
+**默认不会自动补种**，需要玩家自己重新种（可选开启 `auto-replant`，用仓储里的对应
+种子补回原位）。甜浆果只摘果子、灌木保留；其余作物被收割就是从田里消失，
+掉落（含种子）全部进机器仓储。
 
 > 收获物**不会掉在地上**：作物一被收割，掉落就被直接收进机器仓储，
 > 所以不会出现“掉一地再被吸走”的卡顿与抢物。
@@ -268,9 +285,22 @@
 | `/ccpump save` | 立即写入数据库 | `customcropspump.admin` |
 | `/ccpump info` | 查看已登记的水泵/水管/机器数量 | `customcropspump.admin` |
 | `/ccpump give <类型> [玩家] [数量]` | 给予水泵/水管/机器 | `customcropspump.admin` |
+| `/ccpump trust <玩家>` | 把自己正看着的机器加入信任名单 | 机器主人 / `customcropspump.admin` |
+| `/ccpump untrust <玩家>` | 移出信任名单 | 机器主人 / `customcropspump.admin` |
+| `/ccpump inspect` | 查看准星所指机器的坐标、状态、统计 | `customcropspump.use` |
+| `/ccpump preview` | 用粒子显示准星所指机器的工作范围 10 秒 | `customcropspump.use` |
+| `/ccpump list [类型\|all] [世界\|all] [页码]` | 分页查找机器 | `customcropspump.admin` |
+| `/ccpump stats [世界\|all]` | 按机器类型查看总数/开启/工作中/异常 | `customcropspump.admin` |
+| `/ccpump tp <x> <y> <z> [世界]` | 传送到机器坐标附近 | `customcropspump.admin` |
+| `/ccpump remove` | 对准机器后二次确认，管理员移除记录和方块 | `customcropspump.admin` |
+| `/ccpump profile` | 查看机器 tick / 存档耗时统计 | `customcropspump.admin` |
+| `/ccpump resetprofile` | 重置耗时统计 | `customcropspump.admin` |
 
 - `customcropspump.admin` 默认 OP
 - `customcropspump.use` 默认所有玩家，控制补水、开关、查看信息
+- `customcropspump.bypass` 可额外配置给管理员/机器人，跳过机器归属检查
+- 新放置的机器记录放置者为主人；旧版本没有主人的记录保持公开，不会升级后锁死
+- 机器界面、开关、取物、破坏都做归属检查；`trust` / `untrust` 需要主人或管理员对着目标机器执行
 
 `/ccpump give` 的“类型”是 `config.yml` 里 `pumps` / `pipes` / `machines` 下的键名：
 `water_pump`、`water_pipe`、`harvester`、`sprinkler_machine`、`fertilizer_machine`。
@@ -288,6 +318,11 @@
 | `validate-interval` | `1200` | 校验水泵/水管/机器还在不在的间隔（tick） |
 | `network-cache-ticks` | `100` | 管网 BFS 缓存时间（tick） |
 | `debug` | `false` | 输出调试日志 |
+| `ownership.enabled` | `true` | 是否启用机器归属检查；没有主人的旧机器仍然公开 |
+| `ownership.notify-cooldown-seconds` | `30` | 机器异常状态提示主人的冷却秒数 |
+| `performance.idle-backoff` | `true` | 连续没目标时逐渐放慢扫描（最多 8 倍周期），打开界面后恢复 |
+| `performance.async-save` | `true` | 主线程抓快照，SQLite 写入放独立线程 |
+| `performance.profile` | `true` | 记录机器 tick / 存档耗时，供 `/ccpump profile` 查看 |
 | `craftengine-pack.auto-install` | `true` | 自动安装自带资源包 |
 | `craftengine-pack.overwrite` | `false` | 强制覆盖已存在的资源文件 |
 
@@ -353,8 +388,47 @@
 | `vanilla-crops` | 收割 `true`，其余 `false` | 是否处理原版作物 / 果实 |
 | `farmland` | 洒水 `true`，其余 `false` | 是否给原版耕地保湿 |
 | `water.*` | 仅洒水机 | 水箱容量、每周期补水量、水桶量、水源设置 |
+| `crop-whitelist` | 空 | 收割机只收这些 CustomCrops 作物 ID；空 = 全部 |
+| `crop-blacklist` | 空 | 收割机永远不收的作物 ID |
+| `pause-when-full` | `true` | 仓储满自动暂停收割/不扣动力；多出来的物品不再掉脚下 |
+| `auto-output` | `false` | 每个周期把仓储输出到六个方向相邻的容器（箱子/桶/漏斗） |
+| `auto-replant` | `false` | 收割后消耗仓储里的对应种子自动补种 |
+| `notify-owner` | `true` | 缺电/缺水/仓储满/没肥料时按冷却提示在线主人 |
+| `fertilizer-priority` | 空 | 施肥机只使用并按顺序尝试这些肥料 ID；空 = 仓库全部肥料，按格顺序 |
 
 想加一台新机器：复制一段、改 `key` / `type` / `item` 即可，代码不用动。
+
+### 状态、自动化与性能
+
+- **GUI 状态格**（第 8 格）：显示正在工作 / 已停机 / 没电 / 没水 / 没有目标 /
+  没有肥料 / 仓储已满 / 区块未加载；同时显示按当前动力还能处理几次、最近一次
+  处理数量、累计处理数量和累计耗电。
+- **仓储满暂停**：收割机发现每个仓储格都堆满后不再继续收割、也不消耗动力；
+  多出来的物品不再掉在脚下。`auto-output: true` 时每周期会把仓储推到六方向
+  相邻的箱子/桶/漏斗，界面开着时自动跳过（避免和 GUI 双视图复制物品）。
+- **自动补种**：`auto-replant: true` 且机器仓储里有对应作物的种子时，收割后
+  5 tick 起尝试把种子种回原位（最多重试几次，等 CustomCrops 的延迟掉落进仓）。
+  没有对应种子就不补种，不会凭空生成种子。补种默认关闭。
+- **施肥优先级**：`fertilizer-priority` 里的肥料 ID 按顺序优先尝试，且只使用
+  列表内的肥料。每个花盆会跳过自己不能用的肥料（例如 `before-plant` 肥料遇到
+  已有作物的花盆会自动尝试下一格），不会一种肥料无脑灌所有花盆。
+- **公平供水**：水泵每个周期仍给每台设备最多 `push-rate`，但起点按周期轮换；
+  水不够时，末尾设备也会在不同周期轮到，不再永远饿死。
+- **调度与退避**：机器不再跟随 `tick-interval` 的粗粒度循环，而是每 server tick
+  检查各自的到期时间；加载/放置时随机错开首周期，避免重启后几百台机器同 tick
+  一起扫描。连续 3 次“没有目标”后扫描周期逐步翻倍（最多 8 倍），界面操作或
+  有新工作时立刻恢复。
+- **扫描成本**：区块加载判断从每个方块一次降到每列一次；洒水机的花盆与耕地
+  合并成一次遍历；收割机的 CustomCrops / 巨型保护 / 原版作物合并成一次遍历；
+  洒水机记住上次找到的水源坐标，下一次只验证这一格。
+- **静态缓存**：巨型变异来源、收割后的预期方块 ID 等只在 `/cc reload` 后变化，
+  缓存到下一次 CustomCrops 重载；`variationSources()` 不再每台收割机每轮重建。
+- **批量清理**：收割后的延迟回写清理不再每收一株排一个 Bukkit 任务，改为
+  `MachineManager` 的批量列表，延迟 2 tick 处理。
+- **异步存档**：`performance.async-save: true` 时主线程先把状态和仓储序列化成
+  不可变快照，再交给独立的单线程写 SQLite；关服时先等后台写完，再用同步存档
+  写最后一份关闭快照。`/ccpump profile` 可查看机器 tick 与存档耗时（微秒/毫秒），
+  `resetprofile` 清零。
 
 ### 动力/充能
 
@@ -499,12 +573,15 @@ plugins/CustomCropsPump/data.db
 - 打开 `debug: true` 看控制台
 
 **Q：机器放了但不干活？**
-- 先看界面里的“开关”是不是“运行中”，再确认动力不为 0
+- 先看界面第 8 格“运行状态”：它会直接显示已停机 / 没有动力 / 没有水 /
+  没有目标 / 没有肥料 / 仓储已满 / 区块未加载，以及当前动力还能处理几次
+- 确认界面顶部的“开关”是运行中，再确认动力不为 0
 - 收割机只收**已经成熟**的作物；洒水机只浇**没满水**的花盆/耕地；
   施肥机要仓储里**有肥料**、花盆**还能施肥**
 - 洒水机还要有水：接一根水管到水泵上（推荐），或在界面里投水桶，
   或让它离水源 2 格以内
 - 机器只处理**已加载区块**内的目标，人跑远了自然就停了
+- 仓储满了会自动暂停（不会再扣动力），清掉一些物品或开启 `auto-output` 即可恢复
 
 **Q：洒水机还要一直投水桶吗？**
 不用。把水管接到洒水机旁边（或让它直接贴着水泵），水泵每个周期就会往水箱里灌水，

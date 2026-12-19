@@ -14,7 +14,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 使用 SQLite 持久化水泵/水管数据（{@code data.db}）。
@@ -67,12 +73,19 @@ public final class DataStore {
                 enabled INTEGER NOT NULL,
                 water   INTEGER NOT NULL DEFAULT 0,
                 buffer  BLOB,
+                owner       TEXT,
+                owner_name  TEXT,
+                trusted     TEXT,
+                total_actions INTEGER NOT NULL DEFAULT 0,
+                total_fuel    INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (world, x, y, z)
             )""";
 
     private static final String UPSERT_MACHINE = """
-            INSERT OR REPLACE INTO machines (world, x, y, z, type, charge, enabled, water, buffer)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""";
+            INSERT OR REPLACE INTO machines
+              (world, x, y, z, type, charge, enabled, water, buffer,
+               owner, owner_name, trusted, total_actions, total_fuel)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""";
 
     private static final String UPSERT_PUMP = """
             INSERT OR REPLACE INTO pumps (world, x, y, z, type, water, charge, enabled, wear)
@@ -85,8 +98,9 @@ public final class DataStore {
     private final CustomCropsPumpPlugin plugin;
     private final File file;
 
-    private boolean available;
+    private volatile boolean available;
     private boolean warned;
+    private ExecutorService writer;
 
     public DataStore(CustomCropsPumpPlugin plugin) {
         this.plugin = plugin;
@@ -108,6 +122,11 @@ public final class DataStore {
                 migrateMachinesTable(connection);
                 statement.execute(CREATE_MACHINES);
                 addColumnIfMissing(connection, "pumps", "wear", "INTEGER NOT NULL DEFAULT 0");
+                addColumnIfMissing(connection, "machines", "owner", "TEXT");
+                addColumnIfMissing(connection, "machines", "owner_name", "TEXT");
+                addColumnIfMissing(connection, "machines", "trusted", "TEXT");
+                addColumnIfMissing(connection, "machines", "total_actions", "INTEGER NOT NULL DEFAULT 0");
+                addColumnIfMissing(connection, "machines", "total_fuel", "INTEGER NOT NULL DEFAULT 0");
             }
             loadPumps(connection, manager);
             loadPipes(connection, manager);
@@ -212,7 +231,8 @@ public final class DataStore {
             return;
         }
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT world, x, y, z, type, charge, enabled, water, buffer FROM machines");
+                "SELECT world, x, y, z, type, charge, enabled, water, buffer, "
+                        + "owner, owner_name, trusted, total_actions, total_fuel FROM machines");
              ResultSet rows = statement.executeQuery()) {
             while (rows.next()) {
                 String type = rows.getString("type");
@@ -236,10 +256,53 @@ public final class DataStore {
                 int charge = capacity <= 0 ? 0 : Math.min(capacity, Math.max(0, rows.getInt("charge")));
                 int water = Math.min(Math.max(0, machineConfig.water().capacity()),
                         Math.max(0, rows.getInt("water")));
-                manager.addLoaded(new MachineData(key, type, buffer, charge, water,
-                        rows.getInt("enabled") != 0));
+                MachineData machine = new MachineData(key, type, buffer, charge, water,
+                        rows.getInt("enabled") != 0);
+                machine.owner(parseUuid(rows.getString("owner")), rows.getString("owner_name"));
+                machine.trusted(parseUuids(rows.getString("trusted")));
+                machine.restoreStats(rows.getLong("total_actions"), rows.getLong("total_fuel"));
+                manager.addLoaded(machine);
             }
         }
+    }
+
+    private static java.util.UUID parseUuid(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return java.util.UUID.fromString(raw.trim());
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private static java.util.Set<java.util.UUID> parseUuids(String raw) {
+        java.util.Set<java.util.UUID> result = new java.util.LinkedHashSet<>();
+        if (raw == null || raw.isBlank()) {
+            return result;
+        }
+        for (String part : raw.split(",")) {
+            java.util.UUID uuid = parseUuid(part);
+            if (uuid != null) {
+                result.add(uuid);
+            }
+        }
+        return result;
+    }
+
+    private static String joinUuids(java.util.Set<java.util.UUID> uuids) {
+        if (uuids == null || uuids.isEmpty()) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (java.util.UUID uuid : uuids) {
+            if (builder.length() > 0) {
+                builder.append(',');
+            }
+            builder.append(uuid);
+        }
+        return builder.toString();
     }
 
     /**
@@ -331,10 +394,180 @@ public final class DataStore {
                 insert.setInt(7, machine.enabled() ? 1 : 0);
                 insert.setInt(8, machine.water());
                 insert.setBytes(9, MachineCodec.encode(machine.buffer(), machine.bufferSlots()));
+                insert.setString(10, machine.owner() == null ? null : machine.owner().toString());
+                insert.setString(11, machine.ownerName());
+                insert.setString(12, joinUuids(machine.trusted()));
+                insert.setLong(13, machine.totalActions());
+                insert.setLong(14, machine.totalFuelUsed());
                 insert.addBatch();
             }
             insert.executeBatch();
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 异步快照保存
+    // ------------------------------------------------------------------
+
+    private ExecutorService writer() {
+        if (writer == null) {
+            writer = Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "CustomCropsPump-Save");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+        return writer;
+    }
+
+    /**
+     * 在主线程抓一份不可变快照，然后交给单独的写库线程。
+     *
+     * <p>不能在异步线程直接读 MachineData.buffer：界面开着时玩家物品和机器仓储
+     * 共用同一批 ItemStack，异步读取既会读到半改状态，也可能让写库期间主线程又改
+     * 同一个数组。这里先把 ItemStack 序列化成 byte[]，后台线程只碰 byte[] 和数字。
+     */
+    public void saveAsync(PumpManager manager, MachineManager machineManager) {
+        Snapshot snapshot;
+        try {
+            snapshot = takeSnapshot(manager, machineManager);
+        } catch (RuntimeException error) {
+            warnOnce(error);
+            return;
+        }
+        writer().execute(() -> {
+            try {
+                writeSnapshot(snapshot);
+                this.available = true;
+            } catch (SQLException | RuntimeException error) {
+                warnOnce(error);
+            }
+        });
+    }
+
+    /** 关服前等后台写库完成；之后再用同步 save 写最后一份关闭快照。 */
+    public void flushAsync() {
+        ExecutorService current = writer;
+        if (current == null) {
+            return;
+        }
+        current.shutdown();
+        try {
+            if (!current.awaitTermination(15L, TimeUnit.SECONDS)) {
+                current.shutdownNow();
+                plugin.getLogger().warning("等待异步存档线程超时，已强制停止。");
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            current.shutdownNow();
+        }
+    }
+
+    private Snapshot takeSnapshot(PumpManager manager, MachineManager machineManager) {
+        List<PumpSnapshot> pumps = new ArrayList<>();
+        for (PumpInstance pump : manager.pumpInstances()) {
+            pumps.add(new PumpSnapshot(pump.key(), pump.typeKey(), pump.water(), pump.charge(),
+                    pump.enabled(), pump.wear()));
+        }
+        List<PipeSnapshot> pipes = new ArrayList<>();
+        for (PipeInstance pipe : manager.pipeInstances()) {
+            pipes.add(new PipeSnapshot(pipe.key(), pipe.typeKey()));
+        }
+        List<MachineSnapshot> machines = new ArrayList<>();
+        if (machineManager != null) {
+            for (MachineData machine : machineManager.machines()) {
+                machines.add(new MachineSnapshot(machine.key(), machine.typeKey(), machine.charge(),
+                        machine.enabled(), machine.water(),
+                        MachineCodec.encode(machine.buffer(), machine.bufferSlots()),
+                        machine.owner(), machine.ownerName(), joinUuids(machine.trusted()),
+                        machine.totalActions(), machine.totalFuelUsed()));
+            }
+        }
+        return new Snapshot(pumps, pipes, machines);
+    }
+
+    private void writeSnapshot(Snapshot snapshot) throws SQLException {
+        try (Connection connection = open()) {
+            connection.setAutoCommit(false);
+            try {
+                try (Statement clear = connection.createStatement()) {
+                    clear.execute("DELETE FROM pumps");
+                    clear.execute("DELETE FROM pipes");
+                    clear.execute("DELETE FROM machines");
+                }
+                try (PreparedStatement insert = connection.prepareStatement(UPSERT_PUMP)) {
+                    for (PumpSnapshot pump : snapshot.pumps()) {
+                        BlockKey key = pump.key();
+                        insert.setString(1, key.world());
+                        insert.setInt(2, key.x());
+                        insert.setInt(3, key.y());
+                        insert.setInt(4, key.z());
+                        insert.setString(5, pump.type());
+                        insert.setInt(6, pump.water());
+                        insert.setInt(7, pump.charge());
+                        insert.setInt(8, pump.enabled() ? 1 : 0);
+                        insert.setInt(9, pump.wear());
+                        insert.addBatch();
+                    }
+                    insert.executeBatch();
+                }
+                try (PreparedStatement insert = connection.prepareStatement(UPSERT_PIPE)) {
+                    for (PipeSnapshot pipe : snapshot.pipes()) {
+                        BlockKey key = pipe.key();
+                        insert.setString(1, key.world());
+                        insert.setInt(2, key.x());
+                        insert.setInt(3, key.y());
+                        insert.setInt(4, key.z());
+                        insert.setString(5, pipe.type());
+                        insert.addBatch();
+                    }
+                    insert.executeBatch();
+                }
+                try (PreparedStatement insert = connection.prepareStatement(UPSERT_MACHINE)) {
+                    for (MachineSnapshot machine : snapshot.machines()) {
+                        BlockKey key = machine.key();
+                        insert.setString(1, key.world());
+                        insert.setInt(2, key.x());
+                        insert.setInt(3, key.y());
+                        insert.setInt(4, key.z());
+                        insert.setString(5, machine.type());
+                        insert.setInt(6, machine.charge());
+                        insert.setInt(7, machine.enabled() ? 1 : 0);
+                        insert.setInt(8, machine.water());
+                        insert.setBytes(9, machine.buffer());
+                        insert.setString(10, machine.owner() == null ? null : machine.owner().toString());
+                        insert.setString(11, machine.ownerName());
+                        insert.setString(12, machine.trusted());
+                        insert.setLong(13, machine.totalActions());
+                        insert.setLong(14, machine.totalFuelUsed());
+                        insert.addBatch();
+                    }
+                    insert.executeBatch();
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException error) {
+                connection.rollback();
+                throw error;
+            } finally {
+                connection.setAutoCommit(true);
+            }
+        }
+    }
+
+    private record PumpSnapshot(BlockKey key, String type, int water, int charge,
+                                boolean enabled, int wear) {
+    }
+
+    private record PipeSnapshot(BlockKey key, String type) {
+    }
+
+    private record MachineSnapshot(BlockKey key, String type, int charge, boolean enabled, int water,
+                                   byte[] buffer, UUID owner, String ownerName, String trusted,
+                                   long totalActions, long totalFuelUsed) {
+    }
+
+    private record Snapshot(List<PumpSnapshot> pumps, List<PipeSnapshot> pipes,
+                            List<MachineSnapshot> machines) {
     }
 
     /**

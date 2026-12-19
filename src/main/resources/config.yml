@@ -29,6 +29,22 @@ network-cache-ticks: 100
 # 输出调试日志到控制台。
 debug: false
 
+# 机器归属：新放置的机器归放置者；主人可以信任其他人共同使用。
+# 旧数据里没有主人的机器保持公开，不会因为升级把所有老机器锁死。
+ownership:
+  enabled: true
+  # 机器缺电/缺水/仓储满/没肥料时，提示在线的主人（同一个状态有冷却）。
+  notify-cooldown-seconds: 30
+
+# 性能选项。默认都开启。
+performance:
+  # 连续多次没有目标时逐步放慢扫描（最多 8 倍周期），玩家打开界面后会立刻恢复。
+  idle-backoff: true
+  # 存档时在主线程生成快照，SQLite 写入放到单独线程，避免周期性卡顿。
+  async-save: true
+  # 统计机器 tick/存档耗时，可用 /ccpump profile 查看。
+  profile: true
+
 # 如果你使用 CraftEngine，插件启动时会把自带的简易铜质模型包
 # 复制到 plugins/CraftEngine/resources/ccpump/。
 # 之后执行 /ce reload 即可生效（首次建议重启服务器）。
@@ -154,7 +170,7 @@ pipes:
 # 三台机器都是**方块**（CraftEngine 自定义方块），拿在手上右键地面放下，
 # 右键方块打开界面：投放充能、看仓储、开关机器。
 # 每台机器的差异只有 type：
-#   harvester  收割范围内的 CustomCrops 作物与原版作物（不自动补种）
+#   harvester  收割范围内的 CustomCrops 作物与原版作物（自动补种默认关闭）
 #   sprinkler  给范围内的 CustomCrops 花盆补水，顺带给原版耕地保湿
 #   fertilizer 把仓储里的肥料施给范围内的 CustomCrops 花盆
 #
@@ -190,6 +206,18 @@ machines:
     # 收割范围
     custom-crops: true
     vanilla-crops: true
+    # 只收白名单里的 CustomCrops 作物 ID；空 = 全部允许。
+    crop-whitelist: []
+    # 黑名单里的 CustomCrops 作物 ID 永远不收。
+    crop-blacklist: []
+    # 仓储放不下时停机，不再把多出来的物品掉在脚下。
+    pause-when-full: true
+    # 每个周期后把仓储推到六个方向相邻的容器（箱子/桶/漏斗）。
+    auto-output: false
+    # 收割后消耗仓储里的对应种子自动补种（默认关闭）。
+    auto-replant: false
+    # 出错停机时提示在线的主人。
+    notify-owner: true
 
   sprinkler_machine:
     type: sprinkler
@@ -213,6 +241,9 @@ machines:
     custom-crops: true
     vanilla-crops: false
     farmland: true
+    pause-when-full: true
+    auto-output: false
+    notify-owner: true
 
     # 水箱的三种加水方式（按优先级）：
     #   1. 水管网络：把水管接到洒水机上（或直接贴着水泵），水泵每周期往里灌
@@ -257,3 +288,9 @@ machines:
     # 施肥机只管 CustomCrops 花盆
     custom-crops: true
     vanilla-crops: false
+    pause-when-full: true
+    auto-output: false
+    notify-owner: true
+    # 可选的施肥优先级（只使用列表里的肥料 ID，按顺序尝试）。
+    # 空 = 使用仓储里所有肥料，按格子顺序；before-plant 肥料仍会自动避开有作物的花盆。
+    fertilizer-priority: []

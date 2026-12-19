@@ -19,29 +19,39 @@ public final class WaterSources {
 
     /** 附近半径内有没有水（水源方块、含水方块、气泡柱都算）。 */
     public static boolean any(World world, BlockKey key, int radius) {
-        return find(world, key, radius, false);
+        return locate(world, key, radius, false) != null;
+    }
+
+    /**
+     * 找一格水源并返回坐标。洒水机可以把它记下来，下次只验证这一格，
+     * 避免每 2 秒都把 5×5×5 的立方体完整扫一遍。
+     */
+    public static int[] findWater(World world, BlockKey key, int radius) {
+        return locate(world, key, radius, false);
     }
 
     /** 抽走附近一格水源方块；没有水源返回 false。 */
     public static boolean consume(World world, BlockKey key, int radius) {
-        return find(world, key, radius, true);
+        return locate(world, key, radius, true) != null;
     }
 
-    private static boolean find(World world, BlockKey key, int radius, boolean remove) {
+    private static int[] locate(World world, BlockKey key, int radius, boolean remove) {
         int effectiveRadius = Math.max(1, radius);
+        int minY = world.getMinHeight();
+        int maxY = world.getMaxHeight();
         for (int dx = -effectiveRadius; dx <= effectiveRadius; dx++) {
-            for (int dy = -effectiveRadius; dy <= effectiveRadius; dy++) {
-                for (int dz = -effectiveRadius; dz <= effectiveRadius; dz++) {
+            int x = key.x() + dx;
+            for (int dz = -effectiveRadius; dz <= effectiveRadius; dz++) {
+                int z = key.z() + dz;
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) {
+                    continue;
+                }
+                for (int dy = -effectiveRadius; dy <= effectiveRadius; dy++) {
                     if (dx == 0 && dy == 0 && dz == 0) {
                         continue;
                     }
-                    int x = key.x() + dx;
-                    int z = key.z() + dz;
-                    if (!world.isChunkLoaded(x >> 4, z >> 4)) {
-                        continue;
-                    }
                     int y = key.y() + dy;
-                    if (y < world.getMinHeight() || y >= world.getMaxHeight()) {
+                    if (y < minY || y >= maxY) {
                         continue;
                     }
                     Block block = world.getBlockAt(x, y, z);
@@ -54,11 +64,11 @@ public final class WaterSources {
                         }
                         block.setType(Material.AIR, false);
                     }
-                    return true;
+                    return new int[]{x, y, z};
                 }
             }
         }
-        return false;
+        return null;
     }
 
     public static boolean isWater(Block block) {

@@ -11,6 +11,7 @@ import net.momirealms.customcrops.api.core.block.PotBlock;
 import net.momirealms.customcrops.api.core.mechanic.pot.PotConfig;
 import net.momirealms.customcrops.api.core.world.CustomCropsBlockState;
 import net.momirealms.customcrops.api.core.world.CustomCropsWorld;
+import net.momirealms.customcrops.api.core.world.Pos3;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -59,11 +60,8 @@ public final class SprinklerBehavior implements MachineBehavior {
         }
 
         List<Candidate> candidates = new ArrayList<>();
-        if (config.targets().customCrops()) {
-            collectPots(context, candidates);
-        }
-        if (config.targets().farmland()) {
-            collectFarmland(context, candidates);
+        if (config.targets().customCrops() || config.targets().farmland()) {
+            collectTargets(context, candidates);
         }
         if (candidates.isEmpty()) {
             return 0;
@@ -106,7 +104,27 @@ public final class SprinklerBehavior implements MachineBehavior {
         if (water.source().required()) {
             long interval = context.manager().cycles(context.manager().plugin().configManager().sourceCheckInterval());
             if (machine.lastSourceCheck() < 0 || tick - machine.lastSourceCheck() >= interval) {
-                machine.sourceAvailable(WaterSources.any(world, machine.key(), water.source().radius()));
+                boolean found = false;
+                // 上次找到的那格水还在就只验证这一格，不再把整个立方体重扫一遍。
+                if (machine.hasCachedSource()) {
+                    int sx = machine.cachedSourceX();
+                    int sy = machine.cachedSourceY();
+                    int sz = machine.cachedSourceZ();
+                    if (world.isChunkLoaded(sx >> 4, sz >> 4)
+                            && WaterSources.isWater(world.getBlockAt(sx, sy, sz))) {
+                        found = true;
+                    } else {
+                        machine.clearCachedSource();
+                    }
+                }
+                if (!found) {
+                    int[] coords = WaterSources.findWater(world, machine.key(), water.source().radius());
+                    if (coords != null) {
+                        machine.cachedSource(coords[0], coords[1], coords[2]);
+                        found = true;
+                    }
+                }
+                machine.sourceAvailable(found);
                 machine.lastSourceCheck(tick);
             }
         } else {
@@ -127,50 +145,45 @@ public final class SprinklerBehavior implements MachineBehavior {
         }
     }
 
-    private void collectPots(MachineContext context, List<Candidate> candidates) {
+    /**
+     * 花盆和耕地合并成一次遍历：以前同一片 7×7×3 的区域要走两遍，
+     * 每遍历一个方块还各做一次区块加载判断。现在先看 CustomCrops 状态，
+     * 不是花盆目标再看是否是缺水的耕地。
+     */
+    private void collectTargets(MachineContext context, List<Candidate> candidates) {
         World world = context.world();
         BlockKey key = context.machine().key();
-        CustomCropsWorld<?> customWorld = customWorld(context);
-        if (customWorld == null) {
-            return;
-        }
-        MachineArea.forEachPos(world, key, context.config().radius(), context.config().verticalRadius(), pos -> {
-            Optional<CustomCropsBlockState> optional = customWorld.getLoadedBlockState(pos);
-            if (optional.isEmpty()) {
-                return;
-            }
-            CustomCropsBlockState state = optional.get();
-            if (!(state.type() instanceof PotBlock pot)) {
-                return;
-            }
-            PotConfig potConfig = pot.config(state);
-            if (potConfig == null || potConfig.disablePluginMechanism()) {
-                return;
-            }
-            if (pot.water(state) >= potConfig.storage()) {
-                return;
-            }
-            candidates.add(new Candidate(pos.toLocation(world),
-                    MachineArea.distanceSquared(key, pos.x(), pos.y(), pos.z()), pot, state));
-        });
-    }
-
-    private void collectFarmland(MachineContext context, List<Candidate> candidates) {
-        World world = context.world();
-        BlockKey key = context.machine().key();
+        MachineConfig config = context.config();
+        CustomCropsWorld<?> customWorld = config.targets().customCrops() ? customWorld(context) : null;
         MachineArea.forEachBlock(world, key, context.config().radius(), context.config().verticalRadius(), block -> {
-            if (block.getType() != Material.FARMLAND) {
+            int x = block.getX();
+            int y = block.getY();
+            int z = block.getZ();
+            if (customWorld != null) {
+                Optional<CustomCropsBlockState> optional =
+                        customWorld.getLoadedBlockState(new Pos3(x, y, z));
+                if (optional.isPresent()) {
+                    CustomCropsBlockState state = optional.get();
+                    if (state.type() instanceof PotBlock pot) {
+                        PotConfig potConfig = pot.config(state);
+                        if (potConfig != null && !potConfig.disablePluginMechanism()
+                                && pot.water(state) < potConfig.storage()) {
+                            candidates.add(new Candidate(block.getLocation(),
+                                    MachineArea.distanceSquared(key, x, y, z), pot, state));
+                        }
+                        return;
+                    }
+                }
+            }
+            if (!config.targets().farmland() || block.getType() != Material.FARMLAND) {
                 return;
             }
             if (!(block.getBlockData() instanceof Farmland farmland)
                     || farmland.getMoisture() >= farmland.getMaximumMoisture()) {
                 return;
             }
-            // 记下候选即可，真正写方块时再取一次 BlockData，避免拿到过期快照
-
             candidates.add(new Candidate(block.getLocation(),
-                    MachineArea.distanceSquared(key, block.getX(), block.getY(), block.getZ()),
-                    null, null));
+                    MachineArea.distanceSquared(key, x, y, z), null, null));
         });
     }
 

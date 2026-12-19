@@ -718,57 +718,27 @@ public final class PumpManager {
 
         int remaining = pump.water();
         int delivered = 0;
-        for (Pos3 pos : endpoints) {
-            if (remaining <= 0) {
-                break;
-            }
+        int size = endpoints.size();
+        if (remaining <= 0 || size == 0) {
+            return 0;
+        }
+        // 以前按 endpoints 列表从头灌到尾，水不够时后面的设备永远吃不到。
+        // 现在仍保持每个设备每周期最多拿 push-rate，但每次从不同的 cursor 开始，
+        // 水特别少时也能跨周期轮换到后面的设备。
+        int cursor = (int) (tick % size);
+        for (int offset = 0; offset < size && remaining > 0; offset++) {
+            Pos3 pos = endpoints.get((cursor + offset) % size);
+            int give = Math.min(remaining, pumpConfig.pushRate());
+            int filled;
             try {
-                // 洒水机：和 CustomCrops 洒水器一样是取水点，水管直接把它的水箱灌满
-                int push = Math.min(remaining, pumpConfig.pushRate());
-                int filled = plugin.machineManager().fillFromNetwork(
-                        new BlockKey(world.getName(), pos.x(), pos.y(), pos.z()), push);
-                if (filled > 0) {
-                    remaining -= filled;
-                    delivered += filled;
-                    continue;
-                }
-                if (customCropsWorld == null) {
-                    continue;
-                }
-                Optional<CustomCropsBlockState> optional = customCropsWorld.getLoadedBlockState(pos);
-                if (optional.isEmpty()) {
-                    continue;
-                }
-                CustomCropsBlockState state = optional.get();
-                if (!(state.type() instanceof SprinklerBlock sprinkler)) {
-                    continue;
-                }
-                SprinklerConfig sprinklerConfig = sprinkler.config(state);
-                if (sprinklerConfig == null || sprinklerConfig.infinite()) {
-                    continue;
-                }
-                int current = sprinkler.water(state);
-                int needed = sprinklerConfig.storage() - current;
-                if (needed <= 0) {
-                    continue;
-                }
-                int give = Math.min(Math.min(needed, remaining), pumpConfig.pushRate());
-                if (give <= 0) {
-                    continue;
-                }
-                boolean appearanceChanged = sprinkler.addWater(state, sprinklerConfig, give);
-                if (appearanceChanged && !java.util.Objects.equals(
-                        sprinklerConfig.threeDItem(), sprinklerConfig.threeDItemWithWater())) {
-                    try {
-                        sprinkler.updateBlockAppearance(pos.toLocation(world), sprinklerConfig, true);
-                    } catch (Throwable throwable) {
-                        plugin.getLogger().warning("更新洒水器外观失败: " + throwable.getMessage());
-                    }
-                }
-                remaining -= give;
-                delivered += give;
+                filled = fillEndpoint(world, pos, give, customCropsWorld);
             } catch (Throwable throwable) {
                 plugin.getLogger().warning("处理洒水器 " + pos + " 失败: " + throwable);
+                filled = 0;
+            }
+            if (filled > 0) {
+                remaining -= filled;
+                delivered += filled;
             }
         }
 
@@ -776,6 +746,46 @@ public final class PumpManager {
             pump.water(remaining);
         }
         return delivered;
+    }
+
+    /** 给一个管网取水点（洒水机或 CustomCrops 洒水器）最多灌 {@code max} 点水，返回实际灌入量。 */
+    private int fillEndpoint(World world, Pos3 pos, int max, CustomCropsWorld<?> customCropsWorld) {
+        if (max <= 0) {
+            return 0;
+        }
+        // 洒水机：和 CustomCrops 洒水器一样是取水点，水管直接把它的水箱灌满
+        int filled = plugin.machineManager().fillFromNetwork(
+                new BlockKey(world.getName(), pos.x(), pos.y(), pos.z()), max);
+        if (filled > 0 || customCropsWorld == null) {
+            return filled;
+        }
+        Optional<CustomCropsBlockState> optional = customCropsWorld.getLoadedBlockState(pos);
+        if (optional.isEmpty()) {
+            return 0;
+        }
+        CustomCropsBlockState state = optional.get();
+        if (!(state.type() instanceof SprinklerBlock sprinkler)) {
+            return 0;
+        }
+        SprinklerConfig sprinklerConfig = sprinkler.config(state);
+        if (sprinklerConfig == null || sprinklerConfig.infinite()) {
+            return 0;
+        }
+        int needed = sprinklerConfig.storage() - sprinkler.water(state);
+        if (needed <= 0) {
+            return 0;
+        }
+        int give = Math.min(needed, max);
+        boolean appearanceChanged = sprinkler.addWater(state, sprinklerConfig, give);
+        if (appearanceChanged && !java.util.Objects.equals(
+                sprinklerConfig.threeDItem(), sprinklerConfig.threeDItemWithWater())) {
+            try {
+                sprinkler.updateBlockAppearance(pos.toLocation(world), sprinklerConfig, true);
+            } catch (Throwable throwable) {
+                plugin.getLogger().warning("更新洒水器外观失败: " + throwable.getMessage());
+            }
+        }
+        return give;
     }
 
     private void playEffects(World world, PumpInstance pump, PumpConfig pumpConfig) {

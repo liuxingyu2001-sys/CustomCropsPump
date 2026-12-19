@@ -15,9 +15,51 @@ unknown-type: "&c未知类型 &e{type}&c。可用：&e{types}"
 usage: |-
   &b/ccpump reload &7- 重载配置
   &b/ccpump save &7- 立即保存数据
-  &b/ccpump info &7- 查看已登记的水泵/水管数量
+  &b/ccpump info &7- 查看已登记的水泵/水管/机器数量
   &b/ccpump give <水泵类型|水管类型> [玩家] [数量] &7- 给予物品
+  &b/ccpump trust|untrust <玩家> &7- 对准机器设置信任名单
+  &b/ccpump inspect &7- 对准机器查看详情
+  &b/ccpump preview &7- 对准机器显示工作范围
+  &b/ccpump list [类型|all] [世界|all] [页码] &7- 管理员查机器
+  &b/ccpump stats [世界|all] &7- 管理员查看机器统计
+  &b/ccpump tp <x> <y> <z> [世界] &7- 管理员传送到机器旁
+  &b/ccpump profile|resetprofile &7- 管理员查看/重置耗时统计
 info: "&7水泵 &b{pumps} &7台 &8| &7水管 &b{pipes} &7根 &8| &7机器 &b{machines} &7台 &8| &7世界 &b{worlds} &7个"
+
+machine-target-missing: "&c请先对准一台机器（8 格内）。"
+machine-trust-self: "&7不能把主人自己放进信任名单。"
+machine-owner-none: "&7无主人（公开）"
+machine-never-worked: "&7从未"
+machine-inspect-enabled: "&a开启"
+machine-inspect-disabled: "&c停机"
+machine-inspect: |-
+  &8&m---------- &b机器详情 &8&m----------
+  &7坐标：&e{world} {x}, {y}, {z}
+  &7类型：&e{type} &7| 开关：{enabled} &7| 状态：{status}
+  &7主人：&e{owner} &7| 信任人数：&e{trusted}
+  &7动力：&e{charge} &7| 水量：&e{water} &7| 仓储：&e{used}/{slots}
+  &7累计处理：&e{total} &7| 累计耗电：&e{fuel}
+  &7最近工作：&e{last}
+machine-list-header: "&7机器列表 &8[&b{page}&7/&b{pages}&8] &7共 &e{total} &7台"
+machine-list-entry: "&8- &b{world} &7{x},{y},{z} &8| &e{type} &8| {status} &8| &f{owner}"
+machine-list-empty: "&7没有符合条件的机器。"
+machine-stats-header: "&7机器统计 &8(&e{world}&7, 共 &b{total} &7台&8)"
+machine-stats-type: "&e{type}&7：总数 &b{total} &7| 已开启 &a{enabled} &7| 工作中 &a{working} &7| 其他/异常 &c{other}"
+machine-stats-all-worlds: "全部世界"
+machine-tp-usage: "&c用法：/ccpump tp <x> <y> <z> [世界]"
+machine-tp-world-missing: "&c世界 &e{world} &c不存在。"
+machine-teleported: "&a已传送到 &e{world} &7({x}, {y}, {z})&a。"
+machine-preview-start: "&a已显示机器工作范围 10 秒。"
+machine-remove-confirm: "&e再次执行 &6/ccpump remove confirm &e确认移除 &b{world} {x},{y},{z} &e的机器记录和方块（仓储会掉在机器原地）。"
+machine-removed: "&a已移除机器 &e{world} {x},{y},{z}&a。"
+profile-reset: "&a耗时统计已重置。"
+profile-on: "&a开启"
+profile-off: "&7关闭（仍会记录）"
+profile-summary: |-
+  &8&m---------- &b性能统计 &8&m----------
+  &7统计开关：{enabled}
+  &7机器 tick：平均 &e{avg} us &7| 最大 &e{max} us &7| 样本 &e{samples}
+  &7存档次数：&e{saves} &7| 平均耗时 &e{save} ms
 
 
 source-yes: "&a有"
@@ -89,6 +131,23 @@ machine-fuel-invalid: "&c这个物品不能用来充能，可用的燃料见 &e/
 machine-water-full: "&c水箱已经满了（&e{water}&c/&e{capacity}&c）。"
 machine-water-added: "&a已加水 &e{amount}&a，当前水量 &e{water}&7/&e{capacity}&a。"
 machine-fertilizer-invalid: "&c这里只能放 CustomCrops 的肥料。"
+machine-not-owner: "&c这台机器不属于你，也不在信任名单里。"
+machine-status-notify: "&e{machine} &7状态：{reason}"
+
+machine-status-idle: "&7待机"
+machine-status-working: "&a正在工作"
+machine-status-disabled: "&c已停机"
+machine-status-no-charge: "&c没有动力"
+machine-status-no-water: "&c没有水"
+machine-status-no-target: "&7没有可处理的目标"
+machine-status-no-fertilizer: "&c没有肥料"
+machine-status-buffer-full: "&c仓储已满，已自动暂停"
+machine-status-chunk-unloaded: "&7区块未加载"
+
+machine-trust-success: "&a已将 &e{player} &a加入这台机器的信任名单。"
+machine-untrust-success: "&a已将 &e{player} &a移出信任名单。"
+machine-trust-missing: "&c找不到玩家 &e{player}&c。"
+machine-trust-target: "&c请先用准星或命令定位自己的机器。"
 
 gui-machine-title: "&8{machine}"
 gui-machine-state-on-name: "&a运行中"
@@ -127,6 +186,13 @@ gui-machine-fertilizer-name: "&a肥料"
 gui-machine-fertilizer-lore:
   - "&7当前 &e{used} &7/ &e{slots} &7格"
   - "&7把肥料放进下面的格子"
+gui-machine-status-name: "&b运行状态"
+gui-machine-status-lore:
+  - "&7当前：{status}"
+  - "&7主人：&e{owner}"
+  - "&7按现有动力还能处理 &e{times} &7次"
+  - "&7最近一次处理 &e{last} &7个目标"
+  - "&7累计处理 &e{total} &7个，共耗电 &e{fuel}"
 gui-machine-close-name: "&c关闭"
 gui-machine-close-lore:
   - "&7点击关闭界面"

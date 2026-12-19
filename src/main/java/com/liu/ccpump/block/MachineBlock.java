@@ -10,6 +10,7 @@ import net.momirealms.customcrops.api.misc.NamedTextColor;
 import net.momirealms.customcrops.api.util.LocationUtils;
 import net.momirealms.customcrops.common.util.Key;
 import org.bukkit.Location;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.EquipmentSlot;
 
 /**
@@ -39,12 +40,19 @@ public final class MachineBlock extends AbstractCustomCropsBlock {
 
     @Override
     public void onPlace(WrappedPlaceEvent event) {
-        plugin.machineManager().place(LocationUtils.toBlockLocation(event.location()), itemId);
+        plugin.machineManager().place(LocationUtils.toBlockLocation(event.location()), itemId, event.player());
     }
 
     @Override
     public void onBreak(WrappedBreakEvent event) {
-        plugin.machineManager().breakAt(LocationUtils.toBlockLocation(event.location()));
+        Location location = LocationUtils.toBlockLocation(event.location());
+        Player player = event.playerBreaker();
+        if (player != null && !plugin.machineManager().canUse(player, location)) {
+            event.setCancelled(true);
+            plugin.configManager().messages().send(player, "machine-not-owner");
+            return;
+        }
+        plugin.machineManager().breakAt(location);
     }
 
     @Override

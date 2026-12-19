@@ -46,6 +46,7 @@ public final class MachineGui {
     public static final int SLOT_FUEL = 2;
     public static final int SLOT_CHARGE = 4;
     public static final int SLOT_INFO = 6;
+    public static final int SLOT_STATUS = 7;
     public static final int SLOT_CLOSE = 8;
     public static final int BUFFER_START = 9;
 
@@ -264,6 +265,12 @@ public final class MachineGui {
                 : plugin.configManager().machine(machine.typeKey());
         if (machine == null || machineConfig == null) {
             event.setCancelled(true);
+            player.closeInventory();
+            return;
+        }
+        if (!plugin.machineManager().canUse(player, machine)) {
+            event.setCancelled(true);
+            plugin.configManager().messages().send(player, "machine-not-owner");
             player.closeInventory();
             return;
         }
@@ -544,6 +551,22 @@ public final class MachineGui {
         inventory.setItem(SLOT_CLOSE, GuiItems.item(Material.BARRIER,
                 messages.text("gui-machine-close-name"),
                 messages.list("gui-machine-close-lore")));
+
+        String status = machine.statusReason();
+        String times = machineConfig.infiniteCharge() ? "∞"
+                : String.valueOf(machine.charge() / Math.max(1, machineConfig.chargePerAction()));
+        String owner = machine.ownerName() == null
+                ? messages.text("machine-owner-none") : machine.ownerName();
+        inventory.setItem(SLOT_STATUS, GuiItems.item(
+                "working".equals(status) ? Material.CLOCK : Material.COMPASS,
+                messages.text("gui-machine-status-name"),
+                messages.list("gui-machine-status-lore",
+                        "status", messages.text("machine-status-" + status),
+                        "last", String.valueOf(machine.lastActions()),
+                        "total", String.valueOf(machine.totalActions()),
+                        "fuel", String.valueOf(machine.totalFuelUsed()),
+                        "times", times,
+                        "owner", owner)));
     }
 
     // ------------------------------------------------------------------
@@ -561,7 +584,16 @@ public final class MachineGui {
         if (machineConfig.kind() != MachineKind.FERTILIZER) {
             return false;
         }
-        return Registries.ITEM_TO_FERTILIZER.get(itemId(stack)) != null;
+        String id = itemId(stack);
+        if (Registries.ITEM_TO_FERTILIZER.get(id) == null) {
+            return false;
+        }
+        List<String> priority = machineConfig.options().fertilizerPriority();
+        if (priority.isEmpty()) {
+            return true;
+        }
+        String normalized = id == null ? "" : id.toLowerCase(java.util.Locale.ROOT);
+        return priority.stream().anyMatch(allowed -> allowed.equalsIgnoreCase(normalized));
     }
 
     private String itemId(ItemStack stack) {
