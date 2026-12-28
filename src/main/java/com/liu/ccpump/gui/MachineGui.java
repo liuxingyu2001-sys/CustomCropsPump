@@ -89,14 +89,16 @@ public final class MachineGui {
             return;
         }
         closeViewers(machine.key());
-        MachineGuiHolder holder = new MachineGuiHolder(machine.key());
+        MachineGuiHolder holder = new MachineGuiHolder(machine);
         Inventory inventory = Bukkit.createInventory(holder, size(machine),
                 GuiItems.component(plugin.configManager().messages().text("gui-machine-title",
                         "machine", machineConfig.kind().displayName())));
         holder.inventory(inventory);
         renderAll(holder, machine, machineConfig);
-        viewers.put(player.getUniqueId(), holder);
         player.openInventory(inventory);
+        if (player.getOpenInventory().getTopInventory().getHolder() == holder) {
+            viewers.put(player.getUniqueId(), holder);
+        }
     }
 
     /** 主循环刷新：只重画控制区，仓储区不动（玩家可能正拿着东西）。 */
@@ -110,17 +112,20 @@ public final class MachineGui {
             Player player = Bukkit.getPlayer(entry.getKey());
             MachineGuiHolder holder = entry.getValue();
             if (player == null || !player.isOnline()) {
+                writeBuffer(holder);
                 iterator.remove();
                 continue;
             }
             if (player.getOpenInventory().getTopInventory().getHolder() != holder) {
+                writeBuffer(holder);
                 iterator.remove();
                 continue;
             }
             MachineData machine = plugin.machineManager().machineAt(holder.key());
             MachineConfig machineConfig = machine == null ? null
                     : plugin.configManager().machine(machine.typeKey());
-            if (machine == null || machineConfig == null) {
+            if (machine == null || machineConfig == null || machine != holder.machine()) {
+                writeBuffer(holder);
                 iterator.remove();
                 player.closeInventory();
                 continue;
@@ -131,7 +136,18 @@ public final class MachineGui {
 
     /** 玩家关闭界面时调用：忘掉这个视图，之后产出直接写进机器。 */
     public void forget(Player player) {
-        viewers.remove(player.getUniqueId());
+        UUID id = player.getUniqueId();
+        MachineGuiHolder holder = viewers.get(id);
+        if (holder != null) finishView(id, holder);
+    }
+
+    void finishView(UUID id, MachineGuiHolder holder) {
+        if (viewers.remove(id, holder)) writeBuffer(holder);
+    }
+
+    /** 关服时取出最后一次点击的结果，不主动关闭玩家的界面。 */
+    public void syncAllViews() {
+        for (MachineGuiHolder holder : List.copyOf(viewers.values())) writeBuffer(holder);
     }
 
     public boolean hasViewer(BlockKey key) {
@@ -152,13 +168,15 @@ public final class MachineGui {
         if (entry == null) {
             return;
         }
-        viewers.remove(entry.getKey());
-        Player player = Bukkit.getPlayer(entry.getKey());
+        UUID id = entry.getKey();
+        MachineGuiHolder holder = entry.getValue();
+        finishView(id, holder);
+        Player player = Bukkit.getPlayer(id);
         if (player == null || !player.isOnline()) {
             return;
         }
         try {
-            if (player.getOpenInventory().getTopInventory().getHolder() == entry.getValue()) {
+            if (player.getOpenInventory().getTopInventory().getHolder() == holder) {
                 player.closeInventory();
             }
         } catch (Throwable throwable) {
@@ -169,8 +187,10 @@ public final class MachineGui {
     public void closeAll() {
         for (UUID uuid : List.copyOf(viewers.keySet())) {
             Player player = Bukkit.getPlayer(uuid);
-            MachineGuiHolder holder = viewers.remove(uuid);
-            if (player == null || holder == null) {
+            MachineGuiHolder holder = viewers.get(uuid);
+            if (holder == null) continue;
+            finishView(uuid, holder);
+            if (player == null) {
                 continue;
             }
             try {
@@ -201,7 +221,14 @@ public final class MachineGui {
         if (player.getOpenInventory().getTopInventory().getHolder() != holder) {
             return;
         }
+        if (holder.machine() == machine) writeBuffer(holder);
+    }
+
+    // 视图绑定原对象，拆机或同坐标重放后禁止旧回调写到新机器。
+    static void writeBuffer(MachineGuiHolder holder) {
+        MachineData machine = holder.machine();
         Inventory inventory = holder.getInventory();
+        if (machine == null || inventory == null) return;
         int slots = Math.min(machine.bufferSlots(), inventory.getSize() - BUFFER_START);
         for (int index = 0; index < slots; index++) {
             ItemStack stack = inventory.getItem(BUFFER_START + index);
@@ -216,7 +243,7 @@ public final class MachineGui {
      */
     public ItemStack insertIntoView(MachineData machine, ItemStack stack) {
         Map.Entry<UUID, MachineGuiHolder> entry = viewerOf(machine.key());
-        if (entry == null || entry.getValue().getInventory() == null) {
+        if (entry == null || entry.getValue().machine() != machine || entry.getValue().getInventory() == null) {
             return machine.add(stack);
         }
         Player viewer = Bukkit.getPlayer(entry.getKey());
@@ -263,7 +290,8 @@ public final class MachineGui {
         MachineData machine = plugin.machineManager().machineAt(holder.key());
         MachineConfig machineConfig = machine == null ? null
                 : plugin.configManager().machine(machine.typeKey());
-        if (machine == null || machineConfig == null) {
+        if (machine == null || machineConfig == null || machine != holder.machine()
+                || viewers.get(player.getUniqueId()) != holder) {
             event.setCancelled(true);
             player.closeInventory();
             return;
@@ -350,6 +378,7 @@ public final class MachineGui {
     /** 点击放行后延后一个 tick 再同步：事件里拿到的还是改之前的内容。 */
     private void syncLater(MachineData machine, MachineGuiHolder holder) {
         Bukkit.getScheduler().runTask(plugin, () -> {
+            if (plugin.machineManager().machineAt(holder.key()) != machine || !viewers.containsValue(holder)) return;
             syncFromView(machine);
             MachineConfig machineConfig = plugin.configManager().machine(machine.typeKey());
             if (machineConfig != null) {
@@ -362,7 +391,8 @@ public final class MachineGui {
         MachineData machine = plugin.machineManager().machineAt(holder.key());
         MachineConfig machineConfig = machine == null ? null
                 : plugin.configManager().machine(machine.typeKey());
-        if (machine == null || machineConfig == null) {
+        if (machine == null || machineConfig == null || machine != holder.machine()
+                || viewers.get(player.getUniqueId()) != holder) {
             event.setCancelled(true);
             return;
         }

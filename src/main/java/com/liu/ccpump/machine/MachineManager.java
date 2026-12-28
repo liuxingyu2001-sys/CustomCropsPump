@@ -54,7 +54,7 @@ public final class MachineManager {
 
     private final Map<BlockKey, MachineData> machines = new LinkedHashMap<>();
     private final Map<BlockKey, PendingDrop> pendingDrops = new LinkedHashMap<>();
-    private final List<PendingReplant> pendingReplants = new ArrayList<>();
+    private final ReplantQueue pendingReplants = new ReplantQueue();
     private final List<PendingCleanup> pendingCleanups = new ArrayList<>();
 
     private long tick;
@@ -383,6 +383,11 @@ public final class MachineManager {
             machine.statusReason("chunk-unloaded");
             return;
         }
+        if (machine.bufferSlots() != machineConfig.bufferSlots()) {
+            gui.closeViewers(key);
+            if (machines.get(key) != machine) return;
+            resizeBuffer(machine, machineConfig.bufferSlots(), world);
+        }
         long interval = cycles(machineConfig.cycle());
         machine.nextTick(tick + interval);
         if (!machine.enabled()) {
@@ -576,6 +581,10 @@ public final class MachineManager {
                 || gui.hasViewer(machine.key())) {
             return;
         }
+        ItemStack[] buffer = machine.buffer();
+        if (!hasOutput(buffer)) {
+            return;
+        }
         World world = Bukkit.getWorld(machine.key().world());
         if (world == null) {
             return;
@@ -583,7 +592,6 @@ public final class MachineManager {
         Location center = machine.key().toLocation(world);
         int[][] offsets = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         boolean movedAny = false;
-        ItemStack[] buffer = machine.buffer();
         for (int[] offset : offsets) {
             Block block = world.getBlockAt(center.getBlockX() + offset[0],
                     center.getBlockY() + offset[1], center.getBlockZ() + offset[2]);
@@ -619,6 +627,13 @@ public final class MachineManager {
         }
     }
 
+    static boolean hasOutput(ItemStack[] buffer) {
+        for (ItemStack stack : buffer) {
+            if (stack != null && stack.getAmount() > 0 && !stack.getType().isAir()) return true;
+        }
+        return false;
+    }
+
     /**
      * 收割成功后登记一次自动补种。CustomCrops 的掉落动作会晚一两个 tick 才把种子
      * 送进仓储，所以不在这里立刻找种子，而是几 tick 后带着重试地找。
@@ -629,8 +644,7 @@ public final class MachineManager {
             return;
         }
         BlockKey locationKey = BlockKey.of(location);
-        pendingReplants.removeIf(pending -> pending.location().equals(locationKey));
-        pendingReplants.add(new PendingReplant(machine.key(), locationKey, cropConfig.id(),
+        pendingReplants.schedule(new PendingReplant(machine, locationKey, cropConfig.id(),
                 List.copyOf(cropConfig.seeds()), tick + 5, 0));
     }
 
@@ -690,32 +704,52 @@ public final class MachineManager {
     }
 
     private void tickReplants() {
-        if (pendingReplants.isEmpty()) {
-            return;
-        }
-        List<PendingReplant> retries = new ArrayList<>();
-        Iterator<PendingReplant> iterator = pendingReplants.iterator();
-        while (iterator.hasNext()) {
-            PendingReplant pending = iterator.next();
-            if (pending.due() > tick) {
-                continue;
-            }
-            iterator.remove();
+        for (PendingReplant pending : pendingReplants.due(tick)) {
+            // 前一个补种回调可能重新登记了该位置，旧任务不能覆盖新任务。
+            if (!pendingReplants.take(pending)) continue;
             try {
                 if (!tryReplant(pending) && pending.attempts() + 1 < 6) {
-                    retries.add(pending.retry(tick + 2));
+                    pendingReplants.retry(pending.retry(tick + 2));
                 }
             } catch (Throwable throwable) {
                 warn("自动补种 " + pending.location() + " 失败: " + throwable);
             }
         }
-        pendingReplants.addAll(retries);
+    }
+
+    static final class ReplantQueue {
+        private final Map<BlockKey, PendingReplant> byLocation = new LinkedHashMap<>();
+
+        void schedule(PendingReplant pending) {
+            byLocation.remove(pending.location());
+            byLocation.put(pending.location(), pending);
+        }
+
+        List<PendingReplant> due(long tick) {
+            if (byLocation.isEmpty()) return List.of();
+            List<PendingReplant> result = new ArrayList<>();
+            for (PendingReplant pending : byLocation.values()) {
+                if (pending.due() <= tick) result.add(pending);
+            }
+            return result;
+        }
+
+        boolean take(PendingReplant pending) {
+            if (byLocation.get(pending.location()) != pending) return false;
+            byLocation.remove(pending.location());
+            return true;
+        }
+
+        void retry(PendingReplant pending) {
+            byLocation.putIfAbsent(pending.location(), pending);
+        }
     }
 
     /** @return true 表示这件事已经结束（成功/被占/机器没了），false 表示稍后再试。 */
     private boolean tryReplant(PendingReplant pending) {
-        MachineData machine = machines.get(pending.machineKey());
-        if (machine == null) {
+        MachineData machine = pending.machine();
+        // 同坐标拆机重放后，旧任务不能从新机主的仓储扣种子。
+        if (!pending.isCurrent(machines)) {
             return true;
         }
         World world = Bukkit.getWorld(pending.location().world());
@@ -750,7 +784,7 @@ public final class MachineManager {
             placed = false;
         }
         if (!placed) {
-            ItemStack leftover = machine.add(seed);
+            ItemStack leftover = pending.isCurrent(machines) ? machine.add(seed) : seed;
             if (leftover != null && leftover.getAmount() > 0) {
                 dropAt(world, location.clone().add(0.5D, 1.0D, 0.5D), leftover);
             }
@@ -907,10 +941,9 @@ public final class MachineManager {
     }
 
     public void addLoaded(MachineData machine) {
-        // 仓储格数必须和当前配置一致：从数据库读出来的记录可能来自旧配置，
-        // 格数对不上会让机器“存不进东西”或把物品丢在脚下。
+        // 扩容立即生效。缩容等原区块加载后再做，不能在读档时丢弃仓储尾部。
         MachineConfig machineConfig = config.machine(machine.typeKey());
-        if (machineConfig != null && machine.bufferSlots() != machineConfig.bufferSlots()) {
+        if (machineConfig != null && machine.bufferSlots() < machineConfig.bufferSlots()) {
             machine.resize(machineConfig.bufferSlots());
         }
         // 旧数据没有给 nextTick 存值，加载后默认 0；不处理的话重启后的第一 tick
@@ -925,23 +958,23 @@ public final class MachineManager {
 
     /** 配置重载后按新配置调整仓储区大小，多出来的物品掉在原地。 */
     public void applyConfig() {
+        gui.closeAll();
         for (MachineData machine : new ArrayList<>(machines.values())) {
             MachineConfig machineConfig = config.machine(machine.typeKey());
-            if (machineConfig == null || machineConfig.bufferSlots() == machine.bufferSlots()) {
-                continue;
-            }
-            List<ItemStack> overflow = machine.resize(machineConfig.bufferSlots());
-            machine.dirty(true);
-            World world = Bukkit.getWorld(machine.key().world());
-            if (world == null || overflow.isEmpty()) {
-                continue;
-            }
-            Location dropAt = machine.key().toLocation(world).add(0.5D, 1.0D, 0.5D);
-            for (ItemStack stack : overflow) {
-                dropAt(world, dropAt, stack);
-            }
+            if (machineConfig == null || machineConfig.bufferSlots() == machine.bufferSlots()) continue;
+            resizeBuffer(machine, machineConfig.bufferSlots(), Bukkit.getWorld(machine.key().world()));
         }
-        gui.closeAll();
+    }
+
+    private void resizeBuffer(MachineData machine, int slots, World world) {
+        BlockKey key = machine.key();
+        if (slots < machine.bufferSlots()
+                && (world == null || !world.isChunkLoaded(key.x() >> 4, key.z() >> 4))) return;
+        List<ItemStack> overflow = machine.resize(slots);
+        machine.dirty(true);
+        if (overflow.isEmpty()) return;
+        Location location = key.toLocation(world).add(0.5D, 1.0D, 0.5D);
+        for (ItemStack stack : overflow) dropAt(world, location, stack);
     }
 
     public void closeAllViews() {
@@ -951,10 +984,14 @@ public final class MachineManager {
     private record PendingDrop(MachineData machine, long expires) {
     }
 
-    private record PendingReplant(BlockKey machineKey, BlockKey location, String cropId,
+    record PendingReplant(MachineData machine, BlockKey location, String cropId,
                                   List<String> seedIds, long due, int attempts) {
+        boolean isCurrent(Map<BlockKey, MachineData> machines) {
+            return machines.get(machine.key()) == machine;
+        }
+
         PendingReplant retry(long nextDue) {
-            return new PendingReplant(machineKey, location, cropId, seedIds, nextDue, attempts + 1);
+            return new PendingReplant(machine, location, cropId, seedIds, nextDue, attempts + 1);
         }
     }
 

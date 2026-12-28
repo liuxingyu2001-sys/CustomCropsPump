@@ -49,17 +49,17 @@ public final class MachineCodec {
         }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
             int stored = in.readInt();
-            int limit = Math.min(stored, slots);
+            if (stored < 0 || stored > in.available() / Integer.BYTES) return items;
+            if (stored > slots) items = new ItemStack[stored];
             for (int i = 0; i < stored; i++) {
                 int length = in.readInt();
                 if (length < 0) {
                     continue;
                 }
+                if (length > in.available()) throw new IOException("机器仓储物品数据不完整");
                 byte[] raw = new byte[length];
                 in.readFully(raw);
-                if (i < limit) {
-                    items[i] = ItemStack.deserializeBytes(raw);
-                }
+                items[i] = ItemStack.deserializeBytes(raw);
             }
         } catch (IOException | RuntimeException ignored) {
             // 数据损坏时当作空仓储，避免整个插件加载失败

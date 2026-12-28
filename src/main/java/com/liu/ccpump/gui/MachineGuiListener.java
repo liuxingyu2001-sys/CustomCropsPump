@@ -1,7 +1,6 @@
 package com.liu.ccpump.gui;
 
 import com.liu.ccpump.CustomCropsPumpPlugin;
-import com.liu.ccpump.data.MachineData;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -56,10 +55,6 @@ public final class MachineGuiListener implements Listener {
         if (!(event.getPlayer() instanceof Player player)) {
             return;
         }
-        MachineData machine = plugin.machineManager().machineAt(holder.key());
-        if (machine != null) {
-            plugin.machineManager().gui().syncFromView(machine);
-        }
-        plugin.machineManager().gui().forget(player);
+        plugin.machineManager().gui().finishView(player.getUniqueId(), holder);
     }
 }

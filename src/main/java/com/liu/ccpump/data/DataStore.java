@@ -244,14 +244,8 @@ public final class DataStore {
                 BlockKey key = new BlockKey(rows.getString("world"),
                         rows.getInt("x"), rows.getInt("y"), rows.getInt("z"));
                 int slots = machineConfig.bufferSlots();
-                // 一定要按配置的格数先分配好：buffer 列是 NULL（还没存过东西）
-                // 的时候如果给个长度 0 的数组，机器就永远存不进任何物品。
-                ItemStack[] buffer = new ItemStack[slots];
-                byte[] raw = rows.getBytes("buffer");
-                if (raw != null) {
-                    ItemStack[] restored = MachineCodec.decode(raw, slots);
-                    System.arraycopy(restored, 0, buffer, 0, Math.min(restored.length, slots));
-                }
+                // 空仓按当前配置创建。旧仓缩容只能由机器在区块加载后合并、退回溢出物。
+                ItemStack[] buffer = MachineCodec.decode(rows.getBytes("buffer"), slots);
                 int capacity = machineConfig.chargeCapacity();
                 int charge = capacity <= 0 ? 0 : Math.min(capacity, Math.max(0, rows.getInt("charge")));
                 int water = Math.min(Math.max(0, machineConfig.water().capacity()),

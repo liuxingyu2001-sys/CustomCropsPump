@@ -681,3 +681,8 @@ src/main/resources/craftengine/ccpump/
     pipe/water_pipe_*.json        4 种连接形态
 tools/generate_pipe_variants.py   生成上述模型与 items.yml / recipes.yml / categories.yml
 ```
+
+
+### 仓储容量变更
+
+缩小机器仓储时优先合并已有堆叠，放不下的物品掉落在机器处。若世界或区块未加载，保留原仓储，等区块可用后的机器检查再处理，不强行加载区块。更改容量前建议先清空仓储，避免无人拾取时掉落物自然消失。关闭或重载界面、停服保存前会先同步最后一次存取。

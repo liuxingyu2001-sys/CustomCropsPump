@@ -91,6 +91,7 @@ public final class CustomCropsPumpPlugin extends JavaPlugin {
         }
         // 关服时不要主动关界面：此时玩家正在断开，closeInventory 容易炸
         if (dataStore != null && pumpManager != null) {
+            if (machineManager != null) machineManager.gui().syncAllViews();
             dataStore.flushAsync();
             dataStore.save(pumpManager, machineManager);
         }
