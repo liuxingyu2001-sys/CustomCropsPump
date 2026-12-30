@@ -41,10 +41,12 @@ public final class CustomCropsPumpPlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
-
         this.configManager = new ConfigManager(this);
-        this.configManager.load();
+        if (!configManager.load()) {
+            // 配置无法读取时不要按空设备表加载和保存数据库。
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
 
         this.dataStore = new DataStore(this);
         this.pumpManager = new PumpManager(this, configManager);
@@ -164,8 +166,8 @@ public final class CustomCropsPumpPlugin extends JavaPlugin {
                 + type + "，无法再注册为" + what + "，请更换配置中的 item。");
     }
 
-    public void reloadPlugin() {
-        configManager.load();
+    public boolean reloadPlugin() {
+        if (!configManager.load()) return false;
         if (tickTask != null) {
             tickTask.cancel();
             tickTask = null;
@@ -185,6 +187,7 @@ public final class CustomCropsPumpPlugin extends JavaPlugin {
         pumpManager.invalidateNetworks();
         machineManager.applyConfig();
         startTasks();
+        return true;
     }
 
     private void startTasks() {

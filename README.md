@@ -12,8 +12,8 @@
 - **施肥机**：把仓储里的 CustomCrops 肥料施给范围内的花盆（尊重花盆白名单与施肥规则）
 - **机器归属与信任名单**：新放置的机器归放置者，`/ccpump trust` 可授权朋友；旧机器保持公开
 - **状态一目了然**：界面显示具体空闲原因、还能处理几次、最近处理数量与累计统计
-- **仓储满自动暂停**：不再继续耗电收割并把多出来的东西掉在脚下；可选相邻容器自动输出
-- **可选自动补种**：用机器仓储里的种子在收割后补回原位（默认关闭）
+- **仓储满自动暂停**，可选向相邻容器自动输出
+- **可选自动补种**，用仓储里的种子将 CustomCrops 作物补回原位（默认关闭）
 - **收割/施肥规则**：作物白名单/黑名单、施肥优先级；管网供水按周期轮换，缺水不再总饿死末尾设备
 - **工作范围预览**：`/ccpump preview` 用粒子描出范围 10 秒
 - **管理员工具**：`list / stats / inspect / tp / remove / profile`
@@ -37,7 +37,7 @@
 [水泵] —— [洒水器]        ← 水泵直接贴着洒水器/洒水机也可以
 ```
 
-- 水泵每 `pump-rate` 从半径 `source.radius` 内寻找水源方块，装进水箱（`capacity`）
+- 水泵每隔 `tick-interval` 个 tick 工作一次，每次从附近水源抽取最多 `pump-rate` 点水
 - 一台水泵从自己出发，沿相邻水管 BFS，找到所有相邻的**取水点**：
   CustomCrops 的洒水器，以及本插件的**洒水机**（水箱容量 &gt; 0 的机器都算）
 - 每个周期给每个取水点补 `push-rate` 点水，直到洒水器达到 `storage`、
@@ -171,10 +171,9 @@
 | 钻石 | 约 1 分 40 秒 |
 
 想更省（或更肝）就调 `charge.fuels.*.amount` 和 `pumps.*.charge-capacity`；
-把 `charge-capacity` 设成 `0` 就是不消耗动力的无限水模式。
+把 `charge-capacity` 设成 `0` 可以免充能。若希望无水源也能抽水，另设 `source.required: false`。
 
-右键水管可以查看它所在管网连接了多少水泵、多少洒水器。水管的外观会自动
-跟着相邻的水管/水泵/洒水器变化：接哪边，哪边才伸出管口。
+手持水管右键已有水管可以沿点击的面续接。水管会根据相邻设备自动切换外观，管网信息可在水泵界面查看。
 
 > 界面里的数据每秒刷新一次；水泵/机器被拆掉时界面会自动关闭。
 > 需要 `customcropspump.use` 权限才能打开界面和点按钮。
@@ -228,17 +227,15 @@
 > `grow-actions` 里（例如本服菠萝的最后模型阶段是 point 3，point 4 有 0.5% 概率变成
 > `gigantic_pineapple`）。成熟作物因为每批数量/动力/距离排队还没轮到收割时，收割机
 > 会把它的内部点直接钉在 `max-points`，让 CustomCrops 跳过后续生长；收割后还会延迟
-> 一 tick 清掉已经排队、晚执行的换模型/变异回写。若作用范围内已经变异出巨型作物，
+> 2 tick 清掉已经排队、晚执行的换模型/变异回写。若作用范围内已经变异出巨型作物，
 > 会还原成成熟作物并按正常作物的掉落表收走，**不产出巨型方块物品**。
 > 想正常保留巨型变异玩法，请关掉或收起旁边的收割机（没开/没电的收割机不会执行这一步）。
 
-**默认不会自动补种**，需要玩家自己重新种（可选开启 `auto-replant`，用仓储里的对应
-种子补回原位）。甜浆果只摘果子、灌木保留；其余作物被收割就是从田里消失，
+**默认不会自动补种**。开启 `auto-replant` 后，收割机会用仓储里的对应种子补种
+CustomCrops 作物。原版甜浆果只摘果子、灌木保留；其余原版作物被收割后从田里消失，
 掉落（含种子）全部进机器仓储。
 
-> 收获物**不会掉在地上**：作物一被收割，掉落就被直接收进机器仓储，
-> 所以不会出现“掉一地再被吸走”的卡顿与抢物。
-> 仓储满了以后多出来的部分会掉在机器脚下，不会凭空消失。
+> 收获物直接进入仓储。默认所有格子都堆满时暂停收割，已收下但装不进仓储的物品会掉在机器旁。
 
 ### 洒水机
 
@@ -308,46 +305,74 @@
 
 ## 配置
 
-`config.yml` 主要项：
+打开 [config.yml 默认模板](src/main/resources/config.yml)，可按编号查找设置。
+
+### 从旧配置升级
+
+**升级插件并重启后会自动整理原来的 `plugins/CustomCropsPump/config.yml`**，无需删除配置。
+之后执行 `/ccpump reload` 也会检查布局。文件已经符合模板时不会重复改写。
+
+- 已有值优先，包括 `0`、`false`、空字符串、空列表和自定义名单。缺少的内置选项按新模板补齐。
+- 自定义水泵、水管、农机、燃料和扩展字段都会保留。自定义设备只按同类模板整理已有字段和说明，
+  不会套用基础设备的容量或工作周期。已有设备的段名关联存档，请勿随意改名。
+- 模板字段的顺序和中文注释会更新。首次改写前会把原文件完整备份到同目录的 `config.yml.bak`，
+  后续不会覆盖这份备份。需要找回手写注释时可查看备份。
+- YAML 解析失败或配置段与单项冲突时会保留原文件。重载失败后继续用当前配置，首次启动失败则停用插件，
+  修正控制台指出的问题后重试。
+
+### 分区索引
+
+| 分区 | 主要设置 |
+| --- | --- |
+| 01 运行与存档 | 自动保存、设备校验、性能统计和调试 |
+| 02 CraftEngine 资源包 | 自动安装与同名文件覆盖 |
+| 03 通用燃料 | 水泵、农机共用的燃料和禁用列表 |
+| 04 水泵与供水 | 工作间隔、水源、管网、动力、耐久和特效 |
+| 05 水管外观 | 水管方块 ID 和模型切换 |
+| 06 农机归属与提醒 | 使用权限、主人通知冷却 |
+| 07 农机参数 | 7.1 收割机、7.2 洒水机、7.3 施肥机 |
+
+### 全局参数
 
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
-| `tick-interval` | `20` | 主循环间隔（tick），20 = 1 秒 |
-| `save-interval` | `6000` | 自动保存间隔（tick），0 = 只在关服时保存 |
-| `source-check-interval` | `40` | 重新检测水源的间隔（tick） |
-| `validate-interval` | `1200` | 校验水泵/水管/机器还在不在的间隔（tick） |
-| `network-cache-ticks` | `100` | 管网 BFS 缓存时间（tick） |
-| `debug` | `false` | 输出调试日志 |
-| `ownership.enabled` | `true` | 是否启用机器归属检查；没有主人的旧机器仍然公开 |
-| `ownership.notify-cooldown-seconds` | `30` | 机器异常状态提示主人的冷却秒数 |
+| `save-interval` | `6000` | 自动保存间隔（tick），0 关闭定时保存，仍可手动保存和关服保存 |
+| `validate-interval` | `1200` | 设备校验间隔（tick），建议用正数。0 会停用泵管校验，农机则每 tick 校验 |
 | `performance.idle-backoff` | `true` | 连续没目标时逐渐放慢扫描（最多 8 倍周期），打开界面后恢复 |
 | `performance.async-save` | `true` | 主线程抓快照，SQLite 写入放独立线程 |
-| `performance.profile` | `true` | 记录机器 tick / 存档耗时，供 `/ccpump profile` 查看 |
+| `performance.profile` | `true` | 记录机器调度和自动保存的主线程耗时，用 `/ccpump profile` 查看 |
+| `debug` | `false` | 输出调试日志 |
 | `craftengine-pack.auto-install` | `true` | 自动安装自带资源包 |
-| `craftengine-pack.overwrite` | `false` | 强制覆盖已存在的资源文件 |
+| `craftengine-pack.overwrite` | `false` | 开启后每次安装都覆盖同名文件。关闭时遇到版本不匹配仍会覆盖更新 |
+| `charge.fuels` / `charge.blocked-items` | 见[动力/充能](#动力充能) | 全部设备共用，禁用列表优先 |
+| `tick-interval` | `20` | 水泵工作间隔（tick），农机另用各自的 `cycle` |
+| `source-check-interval` | `40` | 水泵和洒水机重查附近水源的间隔（tick） |
+| `network-cache-ticks` | `100` | 管网搜索结果缓存时间（tick） |
+| `ownership.enabled` | `true` | 启用机器归属检查，无主的旧机器仍然公开 |
+| `ownership.notify-cooldown-seconds` | `30` | 同一台机器向在线主人发送异常提醒的最短间隔（秒），至少 1 秒 |
 
-每台水泵：
+### 水泵与供水
 
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
 | `item` | `ccpump:water_pump` | 方块物品 ID |
 | `capacity` | `12` | 水箱容量 |
-| `pump-rate` | `2` | 每周期抽水量 |
-| `push-rate` | `2` | 每周期给单个洒水器的补水量 |
+| `pump-rate` | `2` | 每周期抽水上限，0 关闭自动抽水 |
+| `push-rate` | `2` | 每周期给单个洒水器或洒水机的补水上限 |
 | `bucket-amount` | `4` | 一桶水补充量 |
 | `charge-capacity` | `100` | 动力容量；`0` = 不需要动力 |
 | `charge-per-cycle` | `1` | 每完成一次实际工作消耗的动力 |
 | `durability` | `86400` | 耐久，`0` = 不限；见下文“耐久” |
-| `allow-toggle` | `true` | 允许潜行右键开关 |
+| `allow-toggle` | `true` | 允许潜行右键和界面按钮开关水泵 |
 | `source.required` | `true` | `false` = 无限水，不需要水源 |
 | `source.radius` | `2` | 水源检测半径 |
 | `source.consume` | `false` | 抽水是否消耗水源方块 |
 | `network.max-pipes` | `64` | 单台水泵最多水管数 |
-| `network.max-sprinklers` | `16` | 单台水泵最多洒水器数 |
+| `network.max-sprinklers` | `16` | 单台水泵连接的洒水器和洒水机合计上限 |
 | `network.max-distance` | `32` | 水泵到最远管网节点的直线距离 |
 | `effects.*` | 见文件 | 工作粒子 / 声音 |
 
-每种水管：
+### 水管外观
 
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
@@ -359,14 +384,13 @@
 
 | 形态名 | 外观 | 使用条件 |
 | --- | --- | --- |
-| `straight_ew` | 横向直管（东西向） | 只连东西两边 |
-| `straight_ns` | 横向直管（南北向） | 只连南北两边 |
-| `vertical` | 纵向直管（上下向） | 只连上下两边 |
-| `cross` | 水平十字 | 拐角、T 形、十字、单边、完全没接 |
+| `straight_ew` | 东西直管 | 只沿东西轴连接，含单端 |
+| `straight_ns` | 南北直管 | 只沿南北轴连接，含单端 |
+| `vertical` | 竖管 | 仅上方或下方连接水管，含两端 |
+| `cross` | 十字管 | 多轴连接或完全没接 |
 
-也就是说：管道尽头（比如只接一个方向）也显示十字管的一个方向，
-不会出现“缺一角”的模型。`connections` 关闭、或形态方块不存在时，
-水管会一直用 `item` 自己的模型，不会影响正常供水。
+水管外观在上下方向只认相邻水管，实际供水会沿六个方向查找取水点。
+`connections` 关闭或缺少变体模型时，管网仍可供水。
 
 ### 机器参数
 
@@ -376,23 +400,25 @@
 | --- | --- | --- |
 | `type` | — | `harvester` / `sprinkler` / `fertilizer` |
 | `item` | — | 放置用的方块物品 ID，拆下来也掉它 |
-| `radius` | 收割 4 / 其余 3 | 水平半径（格） |
-| `vertical-radius` | 收割 2 / 其余 1 | 上下各几格的垂直范围 |
-| `cycle` | 收割·洒水 40 / 施肥 100 | 工作周期（tick） |
-| `max-per-cycle` | 收割 6 / 洒水 8 / 施肥 4 | 每周期最多处理几个目标 |
+| `radius` | 收割 4 / 其余 3 | 水平半径，1～16 格 |
+| `vertical-radius` | 收割 2 / 其余 1 | 上下各 0～8 格 |
+| `cycle` | 收割·洒水 40 / 施肥 100 | 工作周期，至少 5 tick |
+| `max-per-cycle` | 收割 6 / 洒水 8 / 施肥 4 | 每轮成功处理的目标上限，1～64 |
 | `charge-capacity` | 收割 2400 / 洒水 1200 / 施肥 1600 | 动力上限，`0` = 不需要动力 |
 | `charge-per-action` | 收割 2 / 洒水 1 / 施肥 4 | 每处理一个目标消耗的动力 |
-| `buffer-slots` | 收割 18 / 洒水 0 / 施肥 9 | 仓储格数（9 的倍数最整齐） |
-| `accepts-input` | 施肥 `true`，其余 `false` | 仓储是否允许玩家往里放东西 |
-| `custom-crops` | 收割·洒水·施肥 `true` | 是否处理 CustomCrops 的目标 |
-| `vanilla-crops` | 收割 `true`，其余 `false` | 是否处理原版作物 / 果实 |
+| `buffer-slots` | 收割 18 / 洒水 0 / 施肥 9 | 仓储格数，0～45，缩容时放不下的物品会掉在机器旁 |
+| `accepts-input` | 施肥 `true`，其余 `false` | 仅施肥机可接收符合条件的肥料 |
+| `custom-crops` | 三种均为 `true` | 控制收割机收割自定义作物、洒水机浇花盆。施肥机固定处理 CustomCrops 花盆 |
+| `vanilla-crops` | 收割 `true`，其余 `false` | 仅控制收割机处理原版作物和果实 |
 | `farmland` | 洒水 `true`，其余 `false` | 是否给原版耕地保湿 |
-| `water.*` | 仅洒水机 | 水箱容量、每周期补水量、水桶量、水源设置 |
-| `crop-whitelist` | 空 | 收割机只收这些 CustomCrops 作物 ID；空 = 全部 |
-| `crop-blacklist` | 空 | 收割机永远不收的作物 ID |
-| `pause-when-full` | `true` | 仓储满自动暂停收割/不扣动力；多出来的物品不再掉脚下 |
-| `auto-output` | `false` | 每个周期把仓储输出到六个方向相邻的容器（箱子/桶/漏斗） |
-| `auto-replant` | `false` | 收割后消耗仓储里的对应种子自动补种 |
+| `water.capacity` / `water.bucket-amount` | 洒水 16 / 8 | 水箱容量和每桶补水上限 |
+| `water.per-action` | 洒水 1 | 每次给单个花盆加水的上限（1～64 点），成功浇灌一次固定扣水箱 1 点 |
+| `water.refill` | 洒水 1 | 每轮本地抽水上限，0 关闭本地抽水。管网补水后 5 秒内不抽水 |
+| `water.source.*` | 洒水 | 默认要求附近 2 格内有水，不消耗水源 |
+| `crop-whitelist` / `crop-blacklist` | 空 | 填普通 CustomCrops 作物完整 ID，白名单为空时不限，黑名单优先。原版作物和巨型变异还原不走名单 |
+| `pause-when-full` | `true` | 仅收割机使用，所有格子都堆满时暂停收割 |
+| `auto-output` | `false` | 工作前将仓储物品送入六面相邻的容器，种子和肥料也可能被送走 |
+| `auto-replant` | `false` | 收割 CustomCrops 作物后用仓储里的对应种子补种 |
 | `notify-owner` | `true` | 缺电/缺水/仓储满/没肥料时按冷却提示在线主人 |
 | `fertilizer-priority` | 空 | 施肥机只使用并按顺序尝试这些肥料 ID；空 = 仓库全部肥料，按格顺序 |
 
@@ -403,15 +429,14 @@
 - **GUI 状态格**（第 8 格）：显示正在工作 / 已停机 / 没电 / 没水 / 没有目标 /
   没有肥料 / 仓储已满 / 区块未加载；同时显示按当前动力还能处理几次、最近一次
   处理数量、累计处理数量和累计耗电。
-- **仓储满暂停**：收割机发现每个仓储格都堆满后不再继续收割、也不消耗动力；
-  多出来的物品不再掉在脚下。`auto-output: true` 时每周期会把仓储推到六方向
-  相邻的箱子/桶/漏斗，界面开着时自动跳过（避免和 GUI 双视图复制物品）。
+- **仓储满暂停**。所有仓储格都堆满后暂停收割，不扣动力。已有的延迟掉落或无法合并的物品仍可能落地。
+  `auto-output: true` 时机器会尝试向相邻容器输出物品，界面开着时自动跳过。
 - **自动补种**：`auto-replant: true` 且机器仓储里有对应作物的种子时，收割后
   5 tick 起尝试把种子种回原位（最多重试几次，等 CustomCrops 的延迟掉落进仓）。
   没有对应种子就不补种，不会凭空生成种子。补种默认关闭。
-- **施肥优先级**：`fertilizer-priority` 里的肥料 ID 按顺序优先尝试，且只使用
-  列表内的肥料。每个花盆会跳过自己不能用的肥料（例如 `before-plant` 肥料遇到
-  已有作物的花盆会自动尝试下一格），不会一种肥料无脑灌所有花盆。
+- **施肥优先级**。`fertilizer-priority` 非空时只接受名单内的肥料，按列表顺序尝试。
+  放入界面时检查物品 ID，施肥时检查肥料配置 ID。两者不同需同时列入。
+  每个花盆会跳过不适用的肥料，例如已有作物时会跳过 `before-plant` 肥料。
 - **公平供水**：水泵每个周期仍给每台设备最多 `push-rate`，但起点按周期轮换；
   水不够时，末尾设备也会在不同周期轮到，不再永远饿死。
 - **调度与退避**：机器不再跟随 `tick-interval` 的粗粒度循环，而是每 server tick
@@ -474,7 +499,7 @@ pumps:
     durability: 86400
 ```
 
-- **每完成一次“实际工作”消耗 1 点耐久**（抽水或补水都算一次）。空转、停机、没水源、水箱已满都不会磨损
+- **每个工作周期最多消耗 1 点耐久**。抽水或供水任一成功就结算一次，空转不磨损
 - `tick-interval: 20` 时每秒约 1 个周期，换算参考：
 
 | durability | 连续工作时长 |
@@ -550,12 +575,12 @@ plugins/CustomCropsPump/data.db
 | --- | --- |
 | `pumps` | `world, x, y, z`（主键）, `type, water, charge, enabled, wear` |
 | `pipes` | `world, x, y, z`（主键）, `type` |
-| `machines` | `world, x, y, z`（主键）, `type, charge, enabled, water, buffer` |
+| `machines` | `world, x, y, z`（主键）, `type, charge, enabled, water, buffer, owner, owner_name, trusted, total_actions, total_fuel` |
 
 `machines.buffer` 是仓储内容的二进制列（`ItemStack#serializeAsBytes`），
 `type` 是 `config.yml` 里 `machines` 段下的键名。
 
-`pumps.wear`、`machines.water` 这些后加的列在老数据库上会自动 `ALTER TABLE` 补上；
+水泵磨损、机器归属、信任名单和累计统计等字段会在老数据库上自动补齐。
 旧版本（实体收割机）的 `machines` 表主键是 UUID，和新版不兼容，
 插件检测到后会删掉重建并在控制台说明一句，不需要手动删库。
 
@@ -611,12 +636,12 @@ plugins/CustomCropsPump/data.db
 **Q：水管不连？**
 - 只能上下左右前后贴着，斜角不算
 - 水管不能穿过洒水器继续延伸；洒水器是终点
-- 右键水管查看“状态”是否为“已接入”
+- 打开水泵界面查看管网统计，检查距离和管道数量是否超过水泵上限
 
 **Q：水管外观不跟着连接变化？**
 - 确认 `pipes.*.connections` 为 `true`，且已安装插件自带的 CraftEngine 资源包
-- 资源包版本变化时插件会自动覆盖一次；如果手动改过模型，记得
-  `craftengine-pack.overwrite` 的行为（默认不会覆盖你的改动）
+- 自动安装开启时，版本变化会覆盖同名资源，即使 `craftengine-pack.overwrite: false` 也会覆盖一次。
+  自行维护资源包时可关闭 `craftengine-pack.auto-install`
 - 控制台出现“找不到水管连接模型”就是资源包没更新
 
 **Q：右键水泵没反应 / 之前能看信息，放一会就不行了？**
@@ -641,7 +666,8 @@ cd CustomCropsPump
 mvn clean package
 ```
 
-产物：`target/Liu-CustomCropsPump-1.1.2.jar`
+使用 JDK 25 和 Maven 3.9+ 构建，插件编译目标为 Java 21。产物为
+`target/Liu-CustomCropsPump-<version>.jar`，版本号取自 `pom.xml`。
 
 编译依赖：
 

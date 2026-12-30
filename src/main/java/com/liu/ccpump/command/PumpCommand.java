@@ -50,8 +50,8 @@ public final class PumpCommand implements CommandExecutor, TabCompleter {
                 if (!requireAdmin(sender)) {
                     return true;
                 }
-                plugin.reloadPlugin();
-                plugin.configManager().messages().send(sender, "reload-success");
+                boolean loaded = plugin.reloadPlugin();
+                plugin.configManager().messages().send(sender, loaded ? "reload-success" : "reload-failed");
                 return true;
             }
             case "save" -> {

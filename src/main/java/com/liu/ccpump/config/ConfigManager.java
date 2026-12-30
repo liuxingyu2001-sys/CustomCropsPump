@@ -7,13 +7,12 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Registry;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
-import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.ArrayList;
@@ -64,7 +63,12 @@ public final class ConfigManager {
         this.plugin = plugin;
     }
 
-    public void load() {
+    public boolean load() {
+        // 重载失败时还要用原来的设备映射和消息。不能在校验磁盘文件前把它们清空。
+        if (!updateLayout()) {
+            return false;
+        }
+        plugin.reloadConfig();
         pumps.clear();
         pumpsByItem.clear();
         pipes.clear();
@@ -74,8 +78,6 @@ public final class ConfigManager {
         fuels.clear();
         blockedFuels.clear();
 
-        mergeDefaults();
-        plugin.reloadConfig();
         FileConfiguration config = plugin.getConfig();
 
         tickInterval = Math.max(1L, config.getLong("tick-interval", 20L));
@@ -116,6 +118,7 @@ public final class ConfigManager {
         if (pipes.isEmpty()) {
             plugin.getLogger().warning("config.yml 中没有有效的水管定义。");
         }
+        return true;
     }
 
     private void loadPumps(ConfigurationSection section) {
@@ -584,39 +587,20 @@ public final class ConfigManager {
         return messages;
     }
 
-    /**
-     * 把 jar 内默认 config.yml 里“磁盘配置没有的键”补写到磁盘。
-     *
-     * <p>插件升级后新增的配置项不会自动出现在老服务器的 config.yml 里
-     * （{@code copyDefaults} 只影响内存读取，不写盘），玩家既看不到新选项，
-     * 也没法改。这里用和 messages.yml 相同的办法：以 jar 内文件为默认值，
-     * 只补缺失的键，已有值一律保留，然后回写磁盘。
-     */
-    private void mergeDefaults() {
+    private boolean updateLayout() {
         File file = new File(plugin.getDataFolder(), "config.yml");
-        if (!file.exists()) {
-            // 文件被删了（reload 时不会走 saveDefaultConfig），重新生成一份
-            plugin.saveDefaultConfig();
-            return;
-        }
-        YamlConfiguration current = YamlConfiguration.loadConfiguration(file);
-        // 1.1.x 的收割机配置段已经改成 machines 段，老文件里残留的 harvesters 段
-        // 不再有任何作用，顺手清掉，避免玩家以为是改这里生效。
-        if (current.isConfigurationSection("harvesters")) {
-            current.set("harvesters", null);
-            plugin.getLogger().info("已移除 config.yml 里过时的 harvesters 段（机器配置改到 machines 段）。");
-        }
         try (InputStream in = plugin.getResource("config.yml")) {
             if (in == null) {
-                return;
+                throw new IOException("插件内缺少 config.yml 模板");
             }
-            YamlConfiguration defaults = YamlConfiguration.loadConfiguration(
-                    new InputStreamReader(in, StandardCharsets.UTF_8));
-            current.setDefaults(defaults);
-            current.options().copyDefaults(true);
-            current.save(file);
-        } catch (IOException e) {
-            plugin.getLogger().warning("补全 config.yml 默认配置失败: " + e.getMessage());
+            if (!file.exists()) plugin.saveDefaultConfig();
+            if (ConfigLayout.update(file.toPath(), new String(in.readAllBytes(), StandardCharsets.UTF_8))) {
+                plugin.getLogger().info("已更新 config.yml 布局和中文注释，保留原有值和自定义设备。首次迁移备份为 config.yml.bak。");
+            }
+            return true;
+        } catch (IOException | InvalidConfigurationException e) {
+            plugin.getLogger().severe("无法加载 config.yml，已停止本次配置更新：" + e.getMessage());
+            return false;
         }
     }
 }

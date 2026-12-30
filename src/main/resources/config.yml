@@ -1,296 +1,269 @@
+# CustomCropsPump · 水泵、水管与自动农机
+#
+# 01 运行与存档     02 CraftEngine 资源包     03 通用燃料
+# 04 水泵与供水     05 水管外观               06 农机归属与提醒
+# 07 农机参数       7.1 收割机 · 7.2 洒水机 · 7.3 施肥机
+#
+# 常规参数修改后执行 /ccpump reload。正常服速下 20 tick 约为 1 秒。
+# 启动和重载会按模板更新顺序、中文说明并补齐缺项，保留已有值和自定义设备。
+# 首次改写前备份到同目录的 config.yml.bak。模板内字段的手写注释会被更新。
+# 设备段名（如 water_pump）用于存档和 /ccpump give，已有设备请保留原段名。
+# 新增等级可复制整段，换用独立的段名和方块 item。更换方块 ID 后需重启服务器。
+
 # ============================================================
-#  CustomCropsPump 配置文件
-#
-#  水泵会从附近的水源方块抽水，再通过相邻的水管把水自动送给
-#  相连的 CustomCrops 洒水器。
-#
-#  连接规则（6 方向，上下左右前后）：
-#    水泵 —— 水管 —— 水管 —— 洒水器
-#    水泵 —— 洒水器（水泵直接贴着洒水器也可以）
-#  斜角不算连接；洒水器不能继续当作管道延伸。
+# 01  运行与存档
 # ============================================================
 
-# 主循环间隔（tick）。20 tick = 1 秒。建议 10~40。
-tick-interval: 20
-
-# 自动保存间隔（tick）。0 = 只在关服时保存。
+# 自动保存间隔（tick）。默认 6000 约为 5 分钟。设为 0 后仍可手动保存，关服也会保存。
 save-interval: 6000
 
-# 每隔多少 tick 重新检测一次“附近有没有水源方块”。
-source-check-interval: 40
-
-# 每隔多少 tick 校验一次水泵/水管/机器方块是否还存在。
-# 被爆炸、WorldEdit 等非玩家方式移除后，最多这么久会被自动清理。
+# 检查设备方块是否还在（tick）。请设为正数，0 会停用泵管校验，却让农机每 tick 校验。
 validate-interval: 1200
 
-# 管网（BFS）缓存时间（tick）。
-network-cache-ticks: 100
-
-# 输出调试日志到控制台。
-debug: false
-
-# 机器归属：新放置的机器归放置者；主人可以信任其他人共同使用。
-# 旧数据里没有主人的机器保持公开，不会因为升级把所有老机器锁死。
-ownership:
-  enabled: true
-  # 机器缺电/缺水/仓储满/没肥料时，提示在线的主人（同一个状态有冷却）。
-  notify-cooldown-seconds: 30
-
-# 性能选项。默认都开启。
 performance:
-  # 连续多次没有目标时逐步放慢扫描（最多 8 倍周期），玩家打开界面后会立刻恢复。
+  # 连续 3 次没有目标后逐步延长扫描间隔，最多为原周期的 8 倍。打开界面会恢复。
   idle-backoff: true
-  # 存档时在主线程生成快照，SQLite 写入放到单独线程，避免周期性卡顿。
+  # 主线程生成存档快照，后台写入 SQLite。关闭后在主线程写入。
   async-save: true
-  # 统计机器 tick/存档耗时，可用 /ccpump profile 查看。
+  # 记录农机调度和自动保存的主线程耗时，用 /ccpump profile 查看。
   profile: true
 
-# 如果你使用 CraftEngine，插件启动时会把自带的简易铜质模型包
-# 复制到 plugins/CraftEngine/resources/ccpump/。
-# 之后执行 /ce reload 即可生效（首次建议重启服务器）。
+# 向控制台输出设备登记、收割结果等调试信息，排查问题时再开启。
+debug: false
+
+# ============================================================
+# 02  CraftEngine 资源包
+# ============================================================
+
 craftengine-pack:
+  # 启动或重载时安装到 plugins/CraftEngine/resources/ccpump/。
+  # 安装后执行 /ce reload all。自行维护整套资源时可关闭自动安装。
   auto-install: true
-  # true = 覆盖已经存在的同名文件（会覆盖你对模型做的修改）
+  # true 每次安装都覆盖同名文件。false 在版本一致时保留已有文件。
+  # 插件版本戳或资源包版本不匹配时仍会覆盖更新，修改模型前请留副本。
   overwrite: false
 
-# ------------------------------------------------------------
-# 动力/充能。
-#
-# 水泵实际工作时会消耗动力；动力为 0 时停止抽水和补水。
-# 右键水泵打开界面，把下面 fuels 里的物品放进投放槽即可充能。
-# blocked-items 优先级高于 fuels，用来明确禁止铁锭/金锭
-# （这两种物品在部分服务器上可以刷取）。
-# ------------------------------------------------------------
+# ============================================================
+# 03  通用燃料 · 水泵和三种农机共用
+# ============================================================
+
+# 在设备界面投放燃料。item 填原版物品 ID，amount 为每件提供的动力点数（至少 1）。
+# 超过设备动力上限的部分不保留。设备的 charge-capacity 设为 0 可免充能。
 charge:
   fuels:
-    # 一次投料能撑多久 = amount ÷ charge-per-cycle × tick-interval 秒。
-    # 默认每个主循环消耗 1 点动力、每秒跑一次，所以 amount 基本等于“秒数”。
-    redstone:
+    redstone:       # 红石粉
       item: minecraft:redstone
       amount: 5
-    lapis_lazuli:
+    lapis_lazuli:   # 青金石
       item: minecraft:lapis_lazuli
       amount: 15
-    raw_iron:
+    raw_iron:       # 粗铁
       item: minecraft:raw_iron
       amount: 25
-    raw_gold:
+    raw_gold:       # 粗金
       item: minecraft:raw_gold
       amount: 35
-    diamond:
+    diamond:        # 钻石
       item: minecraft:diamond
       amount: 100
+
+  # 禁用列表优先于 fuels。默认禁止用铁锭、金锭充能。
   blocked-items:
     - minecraft:iron_ingot
     - minecraft:gold_ingot
 
-# ------------------------------------------------------------
-# 水泵定义。可以复制多份做不同等级的水泵。
-# 每台水泵的 item 必须是一个真实的方块 ID（CraftEngine 等提供者）。
-# ------------------------------------------------------------
+# ============================================================
+# 04  水泵与供水
+# ============================================================
+
+# 水泵工作间隔（tick）。每轮先抽水，再向管网供水。农机使用各自的 cycle。
+tick-interval: 20
+
+# 水泵和洒水机重新检查附近水源的间隔（tick），在各自的工作周期内检查。
+source-check-interval: 40
+
+# 管网搜索结果的缓存时间（tick）。放置或拆除管道等操作会提前使缓存失效。
+network-cache-ticks: 100
+
+# 水泵可直接贴着取水点，也可沿上下、东西、南北方向铺管，斜角不连通。
+# CustomCrops 洒水器和本插件的洒水机都是终点，不能代替水管继续传水。
 pumps:
   water_pump:
-    item: ccpump:water_pump
+    # 方块与操作
+    item: ccpump:water_pump     # 水泵方块 ID
+    allow-toggle: true          # 允许潜行右键或点击界面按钮开关水泵
 
-    # 水箱容量
-    capacity: 12
-    # 每个主循环从水源抽取的水量
-    pump-rate: 2
-    # 每个主循环最多给“单个洒水器”补多少水
-    push-rate: 2
-    # 右键水桶一次补充的水量
-    bucket-amount: 4
-    # 动力容量。0 = 不需要动力（无限动力）
-    # 一次投料最多只能存到这个上限，超出的部分会被丢弃，
-    # 所以容量决定了“最多能囤多久的动力”，请配合 charge.fuels 一起调。
-    charge-capacity: 100
-    # 每完成一次实际工作（抽水或补水）消耗的动力
-    charge-per-cycle: 1
-    # 耐久：水泵每完成一次“实际工作”（抽水或补水）消耗 1 点。
-    # 掉到 0 时水泵方块消失，并掉落一个破损水泵；
-    # 破损水泵 + 1 组侦测器可以在工作台修成新的水泵。
-    #
-    # tick-interval: 20 时每秒约 1 个周期，所以：
-    #   86400  ≈ 连续工作 24 小时
-    #   432000 ≈ 连续工作 5 天
-    # 空转、停机、没水源都不磨损。
-    # 0 = 不做耐久限制。
+    # 水箱与流量（水量单位为点）
+    capacity: 12                # 水箱容量
+    bucket-amount: 4            # 手持水桶右键水泵时，一桶最多加多少水
+    pump-rate: 2                # 每周期最多抽水量，0 关闭自动抽水
+    push-rate: 2                # 每周期给每个取水点的上限，缺水时轮换供水顺序
+
+    # 附近水源。水、含水方块和气泡柱均可满足水源条件。
+    source:
+      required: true            # false 时周围无水也能抽水
+      radius: 2                 # 水平和上下各搜索多少格，实际至少 1 格
+      consume: false            # true 时每次抽水尝试移除一格普通水，可能抽干水池
+
+    # 单台水泵的管网限制
+    network:
+      max-pipes: 64             # 最多经过多少根水管
+      max-sprinklers: 16        # 洒水器和洒水机合计上限
+      max-distance: 32          # 水泵到水管或取水点的最大直线距离（格）
+
+    # 动力与耐久。抽水和供水在同一周期内都成功，也只结算一次。
+    charge-capacity: 100        # 动力上限，0 免充能
+    charge-per-cycle: 1         # 每个实际工作的周期消耗的动力
+    # 每个工作周期磨损 1 点，耗尽后掉落破损水泵。0 表示无限耐久。
+    # 默认每秒工作一次，86400 点可连续工作约 24 小时。
     durability: 86400
 
-    # 是否允许潜行 + 右键开关水泵
-    allow-toggle: true
-
-    source:
-      # true  = 必须在 radius 范围内找到水源方块
-      # false = 无限水，不需要水源
-      required: true
-      # 检测半径（以水泵方块为中心的立方体范围）
-      radius: 2
-      # true = 抽水时真的消耗一个水源方块（默认不消耗，避免抽干池塘）
-      consume: false
-
-    network:
-      # 一台水泵最多带多少根水管
-      max-pipes: 64
-      # 一台水泵最多同时给多少个取水点补水（CustomCrops 洒水器 + 本插件的洒水机）
-      max-sprinklers: 16
-      # 水泵到最远水管/洒水器的距离（方块，直线距离）
-      max-distance: 32
-
+    # 供水成功时播放粒子和声音
     effects:
-      enabled: true
-      # Bukkit Particle 名称
-      particle: SPLASH
-      # 声音 key（1.21+ 支持字符串）
-      sound: minecraft:block.water.ambient
-      volume: 0.35
-      pitch: 1.2
-      # 特效间隔（tick）
-      interval: 40
+      enabled: true             # 总开关
+      interval: 40              # 两次播放的最短间隔（tick）
+      particle: SPLASH          # Bukkit 粒子名，填 "" 关闭粒子
+      sound: minecraft:block.water.ambient  # 声音 ID，填 "" 静音
+      volume: 0.35              # 音量
+      pitch: 1.2                # 音调，1.0 为原音调
 
-# ------------------------------------------------------------
-# 水管定义。水管只是“管道”，本身不抽水也不储水。
-# ------------------------------------------------------------
+# ============================================================
+# 05  水管外观
+# ============================================================
+
 pipes:
   water_pipe:
-    item: ccpump:water_pipe
-    # 按相邻连接方向切换外观。
-    # 外观只区分 4 种形态（不是 64 种连接组合），避免耗尽 CraftEngine 的
-    # 视觉状态槽位，插件自带的资源包已经包含这 4 个模型，保持 true 即可。
-    # 换成别的物品提供方、又没有这些模型时设为 false，水管会一直使用 item 的模型。
+    item: ccpump:water_pipe     # 基础水管方块 ID
+    # 按相邻方块切换模型。自定义资源缺少变体时可关闭，供水仍按管网计算。
     connections: true
-    # 形态物品 ID 的生成规则，{item} = 上面的 item，{shape} = 形态名。
-    # 形态名：straight_ew（横-东西）、straight_ns（横-南北）、
-    #         vertical（纵向）、cross（六面管子，端点/拐角/T 形/十字都用它）。
+    # {item} 代表基础 ID，{shape} 按连接方向替换为以下形态名。
+    # 单轴连接（含单端）用 straight_ew（东西）、straight_ns（南北）或 vertical（上下）。
+    # 多轴连接或没有连接时使用 cross。
     variant-format: "{item}_{shape}"
 
-# ------------------------------------------------------------
-# 机器：收割机 / 洒水机 / 施肥机。
-#
-# 三台机器都是**方块**（CraftEngine 自定义方块），拿在手上右键地面放下，
-# 右键方块打开界面：投放充能、看仓储、开关机器。
-# 每台机器的差异只有 type：
-#   harvester  收割范围内的 CustomCrops 作物与原版作物（自动补种默认关闭）
-#   sprinkler  给范围内的 CustomCrops 花盆补水，顺带给原版耕地保湿
-#   fertilizer 把仓储里的肥料施给范围内的 CustomCrops 花盆
-#
-# 想加一台新机器：复制一段，改 key / type / item 即可，代码不用动。
-# ------------------------------------------------------------
+# ============================================================
+# 06  农机归属与提醒
+# ============================================================
+
+ownership:
+  # 新放置的机器归放置者。开启后，主人可用 /ccpump trust <玩家> 授权他人。
+  # 无主的旧机器仍可公开使用。关闭归属检查后，普通玩家仍需 customcropspump.use。
+  enabled: true
+  # 同一台机器向在线主人发送异常提醒的最短间隔（秒，至少 1 秒）。
+  # 仅在进入缺电、缺水、仓满或缺肥状态时提醒。各机型可用 notify-owner 单独关闭。
+  notify-cooldown-seconds: 30
+
+# ============================================================
+# 07  农机参数
+# ============================================================
+
+# 扫描已加载区块内的长方体，优先处理近处目标。对准机器执行 /ccpump preview 可预览范围。
+# radius 为水平半径（1～16 格），vertical-radius 为上下各自的高度（0～8 格）。
+# cycle 为工作周期（至少 5 tick），max-per-cycle 限制每轮成功处理数（1～64）。
+# buffer-slots 可设 0～45 格。缩小仓储时会先合并物品，放不下的掉在机器旁。
 machines:
+
+  # 7.1  收割机
+  # ----------------------------------------------------------
   harvester:
-    type: harvester
-    # 放置/拆卸时使用的物品（拆下来掉的就是它）
-    item: ccpump:harvester
+    type: harvester             # 收割成熟作物，收获物进入仓储
+    item: ccpump:harvester      # 收割机方块 ID
+    notify-owner: true          # 缺电或仓满时提醒主人
 
-    # 水平工作半径（格）。半径 4 = 9x9 的一片地
-    radius: 4
-    # 垂直范围：机器上方/下方各几格
-    vertical-radius: 2
+    # 工作范围与效率
+    radius: 4                   # 水平半径（格），覆盖边长为半径 × 2 + 1
+    vertical-radius: 2          # 向上、向下各搜索多少格
+    cycle: 40                   # 每轮收割间隔（tick）
+    max-per-cycle: 6            # 每轮最多收割的株数
 
-    # 工作周期（tick）。40 = 每 2 秒收割一批
-    cycle: 40
-    # 每个周期最多收割几株，防止一瞬间扫完整片田
-    max-per-cycle: 6
+    # 动力
+    charge-capacity: 2400       # 动力上限，0 免充能
+    charge-per-action: 2        # 每成功收割一株消耗的动力
 
-    # 动力：容量与每株消耗。0 容量表示不需要充能。
-    # 换算：1 块红石 = 5 点 = 收割 2.5 株；满罐 2400 点 ≈ 1200 株。
-    # 一片 9x9（81 株）扫一遍约 162 点，也就是 33 块红石。
-    charge-capacity: 2400
-    charge-per-action: 2
-
-    # 内部仓储格数（9 的倍数最整齐，界面里按行显示）
-    buffer-slots: 18
-    # 收割机的仓储只出不进，玩家不能往里塞东西
-    accepts-input: false
-
-    # 收割范围
-    custom-crops: true
-    vanilla-crops: true
-    # 只收白名单里的 CustomCrops 作物 ID；空 = 全部允许。
+    # 收割目标。名单填写 CustomCrops 作物的完整 ID，不影响原版作物和巨型变异还原。
+    custom-crops: true          # 收割达到最后一个外观阶段的 CustomCrops 作物
+    vanilla-crops: true         # 收割支持的原版作物及果实
+    # 白名单留空时允许所有作物，填入后只收名单内的作物。
     crop-whitelist: []
-    # 黑名单里的 CustomCrops 作物 ID 永远不收。
+    # 黑名单排除指定作物，同一 ID 同时出现时黑名单优先。
     crop-blacklist: []
-    # 仓储放不下时停机，不再把多出来的物品掉在脚下。
+
+    # 仓储与自动化
+    buffer-slots: 18            # 收获物仓储格数，建议用 9 的倍数
+    accepts-input: false        # 收割机仓储只允许玩家取出物品
+    # 所有格子都堆满时暂停收割。已经收下但装不进仓储的物品仍会掉在机器旁。
     pause-when-full: true
-    # 每个周期后把仓储推到六个方向相邻的容器（箱子/桶/漏斗）。
+    # 工作前向六个面相邻的容器输出物品。打开机器界面时暂停输出。
     auto-output: false
-    # 收割后消耗仓储里的对应种子自动补种（默认关闭）。
+    # 仅为 CustomCrops 作物补种，从仓储扣对应种子。自动输出也可能送走种子。
     auto-replant: false
-    # 出错停机时提示在线的主人。
-    notify-owner: true
 
+  # 7.2  洒水机
+  # ----------------------------------------------------------
   sprinkler_machine:
-    type: sprinkler
-    item: ccpump:sprinkler_machine
+    type: sprinkler             # 给花盆补水、给耕地保湿
+    item: ccpump:sprinkler_machine  # 洒水机方块 ID
+    notify-owner: true          # 缺电或缺水时提醒主人
 
-    # 洒水机只管身边一圈花盆，不需要像收割机那么大
-    radius: 3
-    vertical-radius: 1
-    cycle: 40
-    # 每个周期最多浇几盆
-    max-per-cycle: 8
+    # 工作范围与效率
+    radius: 3                   # 水平半径（格），覆盖边长为半径 × 2 + 1
+    vertical-radius: 1          # 向上、向下各搜索多少格
+    cycle: 40                   # 每轮灌溉间隔（tick）
+    max-per-cycle: 8            # 每轮最多处理的目标数，花盆和耕地合计
 
-    # 1 块红石 = 5 点 = 浇 5 盆
-    charge-capacity: 1200
-    charge-per-action: 1
+    # 动力
+    charge-capacity: 1200       # 动力上限，0 免充能
+    charge-per-action: 1        # 每成功浇一盆或润湿一格耕地消耗的动力
 
-    # 洒水机没有仓储区
-    buffer-slots: 0
+    # 灌溉目标
+    custom-crops: true          # 给未满水的 CustomCrops 花盆补水
+    farmland: true              # 将原版耕地湿度补满
+    vanilla-crops: false        # 洒水机不直接处理原版作物，耕地保湿由 farmland 控制
 
-    # 给 CustomCrops 花盆补水 / 给原版耕地保湿
-    custom-crops: true
-    vanilla-crops: false
-    farmland: true
-    pause-when-full: true
-    auto-output: false
-    notify-owner: true
-
-    # 水箱的三种加水方式（按优先级）：
-    #   1. 水管网络：把水管接到洒水机上（或直接贴着水泵），水泵每周期往里灌
-    #      pumps.*.push-rate 点，灌满为止——这是主水源；
-    #   2. 本地水源：见下面的 source，管网正在供水时自动让路；
-    #   3. 水桶：界面里往水箱图标上点水桶，一次 bucket-amount 点。
+    # 水箱优先接收管网供水。最近 5 秒内收到过水时，暂停本地抽水。
     water:
-      # 水箱容量
-      capacity: 16
-      # 每浇一盆加多少水
-      per-action: 1
-      # 每个周期从附近水源抽多少水进水箱
-      refill: 1
-      # 界面里投一个水桶能加多少水
-      bucket-amount: 8
+      capacity: 16              # 水箱容量（点）
+      per-action: 1             # 每盆最多加水 1～64 点，每次成功灌溉固定扣水箱 1 点
+      bucket-amount: 8          # 在界面用水桶点击水箱时，一桶最多加多少水
+      refill: 1                 # 每周期本地抽水上限，0 关闭本地抽水
       source:
-        # true = 身边要有水才抽得进；false = 凭空出水（不接水管时的兜底）
-        required: true
-        radius: 2
-        # true = 抽水会消耗水源方块（水池会被抽干）
-        consume: false
+        required: true          # false 时本地补水无需附近有水
+        radius: 2               # 水平和上下各搜索多少格，至少 1 格
+        consume: false          # true 时本地抽水尝试移除一格普通水
 
+    # 仓储。默认只用水箱，无需物品仓储。
+    buffer-slots: 0             # 0 表示没有仓储格
+    pause-when-full: true       # 仅收割机使用，不控制水箱
+    auto-output: false          # 只输出仓储物品，不输出水
+
+  # 7.3  施肥机
+  # ----------------------------------------------------------
   fertilizer_machine:
-    type: fertilizer
-    item: ccpump:fertilizer_machine
+    type: fertilizer            # 给 CustomCrops 花盆施肥
+    item: ccpump:fertilizer_machine  # 施肥机方块 ID
+    notify-owner: true          # 缺电或缺肥时提醒主人
 
-    radius: 3
-    vertical-radius: 1
-    # 施肥慢一点，100 tick = 每 5 秒一次
-    cycle: 100
-    max-per-cycle: 4
+    # 工作范围与效率
+    radius: 3                   # 水平半径（格），覆盖边长为半径 × 2 + 1
+    vertical-radius: 1          # 向上、向下各搜索多少格
+    cycle: 100                  # 每轮施肥间隔（tick）
+    max-per-cycle: 4            # 每轮最多施肥的花盆数
 
-    # 1 块红石 = 5 点 = 施 1.25 次肥
-    charge-capacity: 1600
-    charge-per-action: 4
+    # 动力
+    charge-capacity: 1600       # 动力上限，0 免充能
+    charge-per-action: 4        # 每成功施肥一盆消耗的动力
 
-    # 肥料仓储：界面下半部分就是放肥料的地方
-    buffer-slots: 9
-    # 施肥机的仓储可以往里放东西（只认 CustomCrops 肥料）
-    accepts-input: true
-
-    # 施肥机只管 CustomCrops 花盆
+    # 施肥目标固定为 CustomCrops 花盆，以下两个通用字段不切换目标。
     custom-crops: true
     vanilla-crops: false
-    pause-when-full: true
-    auto-output: false
-    notify-owner: true
-    # 可选的施肥优先级（只使用列表里的肥料 ID，按顺序尝试）。
-    # 空 = 使用仓储里所有肥料，按格子顺序；before-plant 肥料仍会自动避开有作物的花盆。
+
+    # 肥料选择。留空时按仓储格顺序尝试，填入后只使用列出的肥料，靠前的优先。
+    # 界面放入时检查物品 ID，施肥时检查肥料配置 ID。两者不同时需把两个 ID 都列入。
+    # 仍遵守花盆白名单和施肥上限，种植前专用肥料会跳过已有作物的花盆。
     fertilizer-priority: []
+
+    # 仓储与自动化。打开界面时暂停施肥和自动输出。
+    buffer-slots: 9             # 肥料仓储格数
+    accepts-input: true         # 允许玩家放入符合条件的 CustomCrops 肥料
+    pause-when-full: true       # 仅收割机使用，不影响施肥
+    auto-output: false          # 开启后会将肥料送入相邻容器，可能导致机器缺肥

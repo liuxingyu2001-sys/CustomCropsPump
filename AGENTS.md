@@ -1,7 +1,6 @@
 # AGENTS.md
 
-给在本仓库里干活的 AI / 协作者：项目是什么、命令怎么跑、哪些约束一碰就炸。
-用户文档在 [README.md](README.md)（中文，写得比代码还细），改行为时同步更新它。
+本指南供维护插件时使用。改行为或配置时同步更新中文 [README.md](README.md) 和对应的资源文件。
 
 ## 项目一句话
 
@@ -11,66 +10,80 @@ Paper 插件 **CustomCropsPump**：给 CustomCrops 的洒水器自动供水的�
 
 ## 环境
 
-- Java 21+（`pom.xml` 里 `maven.compiler.release=21`；本机 Maven 跑在 JDK 25 上也能编）
-- Maven 3.9+
-- 运行期：Paper / Leaf 1.21+，依赖 CustomCrops 3.6.x，CraftEngine 可选
-- **不支持 Folia**：所有逻辑都假设在主线程跑，别写 `runTaskAsynchronously` 之外的线程假设
+- 用 `mvn -v` 确认 Maven 3.9+ 运行在 JDK 25 上。插件编译目标为 Java 21，
+  当前 Paper API `26.2.build.121-stable` 使用 Java 25 字节码，JDK 21 无法读取。
+- Paper / Leaf，`plugin.yml` 声明 `api-version: '1.21'`。硬依赖 CustomCrops（编译用 3.6.52），
+  软依赖 CraftEngine。自带的设备 ID 需要对应的自定义方块资源。
+- **不支持 Folia**。Bukkit 世界、物品、界面和管理器状态都在主线程访问，异步存档只写快照。
 
 ## 常用命令
 
 | 目的 | 命令 |
 | --- | --- |
-| 构建（唯一的自动校验） | `mvn clean package` → `target/Liu-CustomCropsPump-<version>.jar` |
-| 只编一次看产物 | `/mvn` |
+| 运行 JUnit 5 + Mockito 测试 | `mvn test`，单类可用 `mvn "-Dtest=MachineBufferTest" test` |
+| 清理、测试、打包 | `mvn clean package` → `target/Liu-CustomCropsPump-<version>.jar` |
+| 重新生成 CraftEngine 资源 | `python tools/generate_pipe_variants.py`（需 PyYAML） |
+| 仅构建 | `/mvn` |
 | 发布（版本号末位 +1、构建、分发到各服务器） | `/mvnp` |
 | 提交并推送 | `/gitp` |
 
 - 版本号只有一个来源：`pom.xml` 的 `<version>`。`plugin.yml`、`craftengine/ccpump/pack.yml`
   里的 `${project.version}` 由 Maven filtering 替换。
-- **没有单元测试**。`mvn clean package` 编译通过是提交前的最低要求；真实行为要进服务器验。
-- 构建产物名由 `finalName` 决定：`Liu-${artifactId}-${version}`。
-- 依赖全部来自 `~/.m2` 缓存；首次（或清过缓存）构建要从
-  `repo.papermc.io` 和 `repo.momirealms.net` 下载，后者在国内很慢，**偶尔会超时导致
-  BUILD FAILURE**——重跑一次即可，不是代码问题。`mvn -o` 可在缓存齐全后离线构建。
+- 提交前运行 `mvn clean package`，检查 `target/surefire-reports/`，游戏行为另在测试服验证。
+- 依赖缓存齐全时可用 `mvn -o clean package`。首次构建需要访问 Maven Central、
+  `repo.papermc.io` 和 `repo.momirealms.net`，下载超时可重试。
 
 ## 目录与职责
 
 ```
 src/main/java/com/liu/ccpump/
-  CustomCropsPumpPlugin   入口：配置 → 数据 → 管理器 → 方块 ID 注册 → 监听器 → 命令 → 资源包 → 定时任务
-  block/                  CustomCrops 方块接入层，只转发事件，不含业务逻辑
+  CustomCropsPumpPlugin   启停、重载、方块 ID 注册和任务调度
+  block/                  CustomCrops 方块回调，转发放置、破坏和交互，机器拆除前检查归属
     PumpPipeBlock           水泵/水管（机制名 ccpump:pump / ccpump:pipe）
     MachineBlock            三台机器（机制名 ccpump:machine_*）
   manager/PumpManager     放置/破坏/交互、抽水、BFS 管网、补水、水管外观、失效校验
   machine/                机器生命周期与调度
-    MachineManager          周期调度、动力扣减、仓储、掉落捕获、校验、持久化入口
-    MachineKind             机器种类枚举（harvester / sprinkler / fertilizer）
-    MachineConfig           解析后的机器配置（record）
-    behavior/*Behavior      每周期“干什么”：收割 / 洒水 / 施肥
+    MachineManager          调度、授权、动力、仓储、掉落认领、补种、延迟清理和统计
+    MachineArea             只遍历已加载区块内的工作范围
+    MachineBehaviors        将 MachineKind 映射到 behavior/ 下的三个 MachineBehavior 实现
+  command/PumpCommand     /ccpump 子命令、权限与 Tab 补全
   gui/                    水泵界面与机器界面（含 Holder / Listener）
-  config/                 config.yml / messages.yml 读取与缓存
+  config/                 ConfigLayout 迁移模板，ConfigManager 解析配置，MachineKind 和各设备配置
   data/                   BlockKey、实例对象、SQLite 持久化、仓储编解码
   listener/               右键、洒水器连接、CustomCrops 重载、掉落认领
-  util/                   Messages、GuiItems、WaterSources、PackInstaller
+  util/                   Messages、GuiItems、WaterSources、PackInstaller、MachineRangePreview
 src/main/resources/
   config.yml / messages.yml / plugin.yml
   craftengine/ccpump/     自带的 CraftEngine 资源包（pack.yml + items/categories/recipes + 模型 JSON）
+src/test/java/com/liu/ccpump/     config/ 配置迁移、gui/ 关闭视图、machine/ 仓储与补种
 tools/generate_pipe_variants.py   生成 items.yml / categories.yml / recipes.yml 与全部模型 JSON
 ```
 
 ## 运行时数据流
 
-1. `onEnable`：`saveDefaultConfig` → `ConfigManager.load()`（补写缺失键）→ `DataStore.load()`
-   读入内存 → `registerBlockIds()` 把 item ID 注册进 CustomCrops 的 `Registries.BLOCKS`
-   → 注册监听器/命令 → `PackInstaller.install()` → 启动 tick 与 save 两个任务。
-2. tick 任务（间隔 `tick-interval`，默认 20 tick）：`pumpManager.tick()` + `machineManager.tick()`。
-3. 保存任务（间隔 `save-interval`）+ `onDisable`：`dataStore.save()`。
-4. 放置/破坏走 CustomCrops 回调 → `block/*` → `PumpManager` / `MachineManager`；
-   右键在 `LOWEST` 由 `*InteractListener` 拦下。
+1. `onEnable` 加载配置，创建数据存储、两个管理器和界面，调用 `DataStore.load()`。
+   再注册方块、监听器和命令，安装资源包，调用 `startTasks()`。
+2. 水泵按 `tick-interval`（默认 20 tick）运行。机器独立每个服务器 tick 检查 `nextTick`，
+   放置和读档时随机错开首轮，工作间隔取各自的 `cycle`。连续 3 次 `no-target` 后可退避，
+   打开界面会重置。保留单机异常隔离，避免一台机器打断整轮。
+3. `/ccpump reload` 重读配置和消息，重建定时任务，重新注册 ID、安装资源包、清缓存、
+   校准水泵并通过 `MachineManager.applyConfig()` 关闭机器界面和调整仓储。此路径不重新读库。
+4. `/cc reload` 由 `CustomCropsReloadListener` 在 `MONITOR` 重新注册方块，
+   同时调用 `HarvesterBehavior.invalidateCaches()`，避免继续引用重载前的作物配置。
 
-运行期**内存里的 `Map<BlockKey, ...>` 才是真源**，数据库只在启动读一次、定时整体落库。
+### 存档与线程
 
-## 关键约束（都有血泪史，改动前先看原因）
+- 运行期以管理器的 `Map<BlockKey, ...>` 为准。`plugins/CustomCropsPump/data.db` 在启动时读入，
+  保存时在一个 SQLite 事务中清表再批量写入。设备的 `type` 列存配置段名，改名会让旧记录在加载时被跳过。
+- `save-interval > 0` 才安排自动保存。默认 `performance.async-save: true`，在主线程
+  `takeSnapshot()` 并用 `MachineCodec` 把物品编码成字节，单独的写库线程只接触快照。
+  异步模式下 `/ccpump profile` 的存档统计只含主线程抓取和提交快照的耗时。
+- `/ccpump save` 调用同步 `save()`。关服先停任务，再 `syncAllViews()` → `flushAsync()` →
+  同步 `save()`，避免丢失最后一次点击或被旧快照覆盖。玩家断开时不要强制关界面。
+- 新增持久化字段要一起更新建表、补列、读档、同步保存、快照和异步写入。机器除水量、动力、开关和
+  仓储外，还保存 `owner`、`owner_name`、`trusted`、`total_actions`、`total_fuel`。
+
+## 方块与交互约束
 
 1. **设备是方块、不是实体**，身份是 `BlockKey(world, x, y, z)`。
    旧版实体收割机已整体删除，`machines` 表按坐标存；检测到旧的 UUID 表会删表重建。
@@ -80,29 +93,49 @@ tools/generate_pipe_variants.py   生成 items.yml / categories.yml / recipes.ym
    `ANY` 会把脚下的草/水当成设备 ID，导致记录在 `validate-interval` 后被误删——这是 1.1.0 修过的 bug。
 4. **机制名（`type()`）不能和方块 ID 同名**：方块 ID 是“放下去是什么”，机制名是“按什么逻辑处理事件”。
    混用会让重载后自检分不清“自己注册的”和“别人占了这个 ID”。本插件的机制名都在 `ccpump:` 命名空间下。
-5. **右键必须在 `LOWEST` 拦并 `setCancelled(true)`**：CraftEngine 的交互事件在 `HIGHEST` 且
-   `ignoreCancelled = true`，中间任何插件取消就轮不到；取消同时挡住原版“把手里的方块摆到旁边”。
-   只认主手（客户端会同时发主手和副手两个包）。
+5. **水泵和农机右键必须在 `LOWEST` 拦并 `setCancelled(true)`**。CraftEngine 的交互事件在
+   `HIGHEST` 且 `ignoreCancelled = true`，提前取消还能挡住原版误放置。只认主手，避免处理两次。
+   水管右键走 `PumpPipeBlock.onInteract`，手持水管时按点击的面续接。
 6. **充能只能走界面**：水泵变成方块后，手持红石右键会被原版优先摆到相邻位置，充能分支轮不到。
-7. **动力/耐久只在“真的干活”时扣**：空转、停机、没水源、目标已满都不掉。
-8. **所有管理器方法都在主线程调用**，`plugin.getServer().getScheduler().runTask(...)` 只用于
-   “延迟一 tick 避免在放置事件里重入”（例如 `schedulePipeRefresh`）。
-9. **机器仓储格数必须按当前配置初始化**：数据库里 `buffer` 为 NULL 时要用 `bufferSlots` 长度的数组，
-   否则机器永远存不进东西；配置改小后溢出物品掉在原地，不能静默丢。
-10. **同一台机器只允许一个玩家开界面**（多人同时开会让仓储刷物品）；
-    界面开着时以界面为准（`gui.syncFromView` 在每周期工作前把界面内容写回机器）。
-11. **收割掉落不落地**：收割前用 `pendingDrops` 按作物坐标登记归属，`DropItemActionEvent`
-    在 8 tick 内按坐标认领；别改成“先掉地上再吸”，会有竞态、一地掉落物、多台机器抢。
-12. 循环里对单台设备 `try/catch`，一台机器炸掉不能拖垮整轮 tick。
+7. **只结算实际工作**。水泵一轮内抽水或供水成功，扣一次动力和耐久。即使水源消失，水箱余水仍可供水。
+   机器按成功动作数扣动力，受可用动力和 `max-per-cycle` 共同限制。
+8. 延迟一 tick 的主线程任务用于避开放置事件重入（`schedulePipeRefresh`）或等背包操作生效（`syncLater`）。
+
+## 机器归属、界面与仓储
+
+- 新机器记录放置者 UUID。旧记录和右键补登记的无主机器保持公开。使用及玩家拆机走
+  `MachineManager.canUse`，普通玩家需 `customcropspump.use`，开启归属检查且有主人时还须是主人或受信者。
+  `admin` / `bypass` 可通过归属检查，界面控制按钮另查 `use`。
+- `/ccpump trust` 和 `untrust` 由主人或管理员操作。无主机在执行信任命令时归执行者，
+  `bypass` 不授予管理他人信任名单的权限。
+- **一台机器只允许一个玩家开界面**。开着时以界面为准，工作前 `syncFromView`，产出写入视图。
+  暂停自动输出和施肥，补种稍后重试，避免仓储被下一次同步覆盖。自动输出在工作前尝试六面相邻容器。
+- `MachineGuiHolder` 绑定原 `MachineData`。延迟回调须检查实例和当前视图，关闭用 `finishView`
+  按 holder 身份回写。拆机先同步并关闭界面再掉仓储，晚到的关闭事件不能覆盖新视图。
+- `MachineCodec.decode` 对空仓按配置建数组，读旧仓时保留超出新容量的尾部。扩容可立即进行，
+  缩容等世界和原区块已加载再合并堆叠并掉落溢出物，不能强加载区块或直接截断数组。
+
+## 农机行为
+
+- `MachineArea` 只扫描已加载区块。行为类按距离处理目标，返回实际成功次数。
+  洒水机收到管网补水后 5 秒内跳过本地抽水。施肥优先级非空时，GUI 按物品 ID 限制输入，
+  `FertilizerBehavior` 按肥料配置 ID 筛选和排序。
+- 收割机按最后一个带模型的阶段判熟。保留成熟作物的点数锁定和巨型变异还原逻辑。
+  模拟破坏后若回读仍是同种作物且点数未回落，视为失败，不扣动力和配额。
+- 收割前在 `pendingDrops` 按作物坐标登记，8 tick 内由 `MachineDropListener` 认领
+  `DropItemActionEvent`，允许同坐标多次掉落。直接入仓，装不下的部分掉在机器旁，避免先落地再争抢。
+- 收割后延迟 2 tick 清理生长回写，只处理没有作物状态且 ID 属于该作物阶段或变异结果的方块。
+  `auto-replant` 默认关闭，仅对 CustomCrops 生效。开启后第 5 tick 起尝试补种，间隔 2 tick，
+  最多尝试 6 次。`ReplantQueue` 按作物位置去重，旧任务不能覆盖新任务或从同坐标的新机器扣种子。
 
 ## 管网与水管外观
 
-- 连接规则：6 方向（上下左右前后），斜角不算。
-- 水平方向（东西南北）：水泵、水管、CustomCrops 洒水器、本插件洒水机互相连通。
-- 垂直方向（上下）：**只认水管**，因此竖管自成一路，不会和平面管网串起来。
-- 洒水器是终点，不能继续延伸；洒水机是取水点也是终点；收割机/施肥机不参与管网。
-- 外观只区分 4 种形态（不是 64 种组合，避免耗尽 CraftEngine 的视觉状态槽位）：
-  `straight_ew` / `straight_ns` / `vertical` / `cross`。端点、拐角、T 形、十字都用 `cross`。
+- **供水**由 `PumpManager.buildNetwork` 沿六个正交方向 BFS，只经水管延伸。上下也能找到取水点。
+  CustomCrops 洒水器和洒水机共用终点配额。每周期轮换供水起点，每个终点最多拿 `push-rate`。
+- **外观**由 `connectedMask` 计算，水平认水泵、水管、洒水器和用水机器，上下只认水管。
+  管网变化时同步维护 `pipesByWorld`、使缓存失效并按需延迟刷新外观。
+- `PipeConfig.shapeOf` 只用 4 个形态，节省 CraftEngine 视觉状态。单轴连接（含单端）按轴选
+  `straight_ew` / `straight_ns` / `vertical`，无连接或多轴连接用 `cross`。
 - 东西与南北必须是两个形态：方块模式没有“旋转”，`placeBlock` 只认方块 ID。
 - 形态 ID 由 `variant-format`（默认 `{item}_{shape}`）生成；切换失败要恢复原 ID，别把水管弄丢。
 - 掩码位顺序必须和 `PumpManager.DIRECTIONS` 一致：东、西、上、下、南、北。
@@ -113,10 +146,10 @@ tools/generate_pipe_variants.py   生成 items.yml / categories.yml / recipes.ym
 - 读位置上的方块 ID：`getItemManager().id(location, ExistenceForm.BLOCK)`（失败返回 null，要兜住）。
 - 放置方块：`getItemManager().placeBlock(location, itemId)`。
 - 造物品 / 探测 ID 是否存在：`getItemManager().build(null, itemId)`（返回 null = 不存在）。
-- 读 CustomCrops 方块状态：`getWorldManager().getWorld(world).getLoadedBlockState(Pos3)`。
+- 先从 `getWorldManager().getWorld(world)` 的 Optional 取出世界，再调 `getLoadedBlockState(pos)`。
+  两步都可能为空。
 - 洒水器：`instanceof SprinklerBlock`，`config(state)`、`water(state)`、`addWater(...)`、
   `updateBlockAppearance(...)`；`infinite: true` 的洒水器要跳过。
-- `/cc reload` 会清空注册表：`CustomCropsReloadListener` 在 `MONITOR` 重新注册。
 
 ## 资源包与生成脚本
 
@@ -124,17 +157,23 @@ tools/generate_pipe_variants.py   生成 items.yml / categories.yml / recipes.ym
   改模型或配方要改脚本再跑，别手改产物（README 已明确说明）。
 - 生成产物是**签入仓库**的，脚本改动后要一起提交重跑后的产物。
 - `PackInstaller` 把 jar 内 `craftengine/ccpump/` 复制到 `plugins/CraftEngine/resources/ccpump/`：
-  - 判定过期看**插件版本**戳（`.ccpump-pack-version`），不是 `pack.yml` 的 `version`；
+  - 先比对插件版本戳 `.ccpump-pack-version`，再检查 `pack.yml` 版本。过期时即使 `overwrite: false` 也会覆盖同名资源。
   - 按清单（`.ccpump-pack-files`）只清理自己写过的陈旧文件，玩家自加的文件不碰；
   - 新增/改名资源文件时，开发环境兜底清单 `listResources()` 也要同步，否则跑源码调试时会漏装。
 - `plugin.yml` 与 `pack.yml` 是 filtering 资源，其余资源不过滤。
 
 ## 配置约定
 
-- `config.yml` 缺键会被 `mergeDefaults()` 自动补写到磁盘（以 jar 内文件为默认值，已有值保留）。
-  新增配置项只需改 `src/main/resources/config.yml`，老服务器升级后自然获得。
-- 加一台新机器：`MachineKind` 加枚举 + 一个 `MachineBehavior` 实现 + 配置里复制一段，
-  其余（方块、界面、持久化、充能）自动复用。只要行为不变，加等级/换皮不需要改代码。
+- 启动和重载先走 `ConfigManager.updateLayout()` → `ConfigLayout.update()`。模板提供顺序、中文说明和
+  缺失的默认项，已有值和未知字段保留。自定义设备只借用同类字段顺序与说明，不能注入基础款的数值。
+  旧 `harvesters` 段按扩展字段保留，实际农机配置仍读 `machines`。
+- 严格解析并回读核对旧值，首次改写前备份 `config.yml.bak`，同目录临时文件原子替换。重载失败时保留
+  原管理器状态。启动失败须在加载数据库前停用，避免用空映射覆盖存档。配置未变时不重写。
+- 列表说明写在键上方，Paper 保存会丢列表行末注释。`messages.yml` 仍由 `Messages.load()` 独立补缺键。
+- 配置按运行、资源包、燃料、供水、水管、归属、农机分区。新增选项时同步配置解析、默认值、中文注释和 README。
+  仅整理布局时保留完整键路径、值类型和默认值，尤其别改已有设备的配置段名。
+- 同行为加等级可复制配置并提供独立方块 ID。新增行为需扩展 `config/MachineKind`、实现 `MachineBehavior`、
+  在 `MachineBehaviors` 登记，并核对 `ConfigManager` 的解析与兜底、`MachineManager.idleReason` 和 GUI 分支。
 - 所有玩家可见文本放 `messages.yml`，代码里只出现 key；占位符是成对的 varargs
   （`send(player, key, "water", "3", "capacity", "12")`）。
 - 默认值陷阱：配置里的 `0` 常表示“关闭”（`charge-capacity: 0` = 无限动力，`durability: 0` = 不限）。
@@ -144,12 +183,12 @@ tools/generate_pipe_variants.py   生成 items.yml / categories.yml / recipes.ym
 - 注释是**中文、解释“为什么”**（尤其是踩过的坑），这是本仓库最重要的资产；改逻辑时顺手维护。
 - Java 21：`record` 配置对象、switch 表达式、text block 建表 SQL。
 - 类基本是 `final class` + 构造注入 `plugin` / `config`；不用静态单例。
-- 依赖全部 `provided`，只允许 Paper API + CustomCrops API（+ 由 Paper 运行期下载的 sqlite-jdbc），
-   **不要新增会打进 jar 的依赖**。
+- Paper API、CustomCrops、sqlite-jdbc 用 `provided`，驱动由 Paper 按 `plugin.yml` 的 `libraries` 下载。
+  JUnit 和 Mockito 仅限 `test`。**不要新增会打进 jar 的依赖**。
 
 ## 改动后的自检清单
 
-1. `mvn clean package` 通过；
+1. `mvn clean package` 通过。现有测试覆盖配置迁移、仓储编解码与缩容、关闭视图、补种队列和空仓输出。
 2. 改过 `plugin.yml` / `pack.yml` 时确认 jar 里 `${project.version}` 已替换；
 3. 新增方块 ID 时确认 CraftEngine 包里真有，且 `PackInstaller` 兜底清单同步；
 4. 改配置项时同步 `config.yml` 注释与 README 的配置表；
@@ -157,8 +196,6 @@ tools/generate_pipe_variants.py   生成 items.yml / categories.yml / recipes.ym
 
 ## 已知限制
 
-- 非玩家方式（爆炸、WorldEdit）移除的设备，记录会在 `validate-interval` 内被清理，
-  **机器仓储里的物品会一起丢**——已知限制，不是新 bug。
-- 世界连续 5 次校验都取不到才认定“世界已删”并清记录，避免临时未加载的世界被误清。
+- 爆炸、WorldEdit 等绕过拆机流程后，已加载区块内的失效记录会被定期清理，**仓储物品会一起丢失**。
+- 缺世界时机器跳过校验。泵管按世界名累计查询失败，每满 5 次清理当前记录并重置，单轮可能累计多次。
 - 拆机器时仓储会掉落，但**动力和水量不保留**（与水泵一致）。
-- 收割机不自动补种：作物收走即从田里消失，种子在掉落里，由玩家决定。
