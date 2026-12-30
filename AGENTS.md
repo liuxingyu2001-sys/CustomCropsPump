@@ -96,7 +96,9 @@ tools/generate_pipe_variants.py   生成 items.yml / categories.yml / recipes.ym
 5. **水泵和农机右键必须在 `LOWEST` 拦并 `setCancelled(true)`**。CraftEngine 的交互事件在
    `HIGHEST` 且 `ignoreCancelled = true`，提前取消还能挡住原版误放置。只认主手，避免处理两次。
    水管右键走 `PumpPipeBlock.onInteract`，手持水管时按点击的面续接。
-6. **充能只能走界面**：水泵变成方块后，手持红石右键会被原版优先摆到相邻位置，充能分支轮不到。
+6. **充能只能走界面**。水泵和农机共用 `PowerButton`，动力图标同时显示余量和接收燃料。
+   普通点击只读光标，Shift 点击只读下方背包格，不能把红石图标本身当燃料。施肥机优先接收有效肥料。
+   手持红石直接右键方块会触发原版放置，别把充能移回方块交互。
 7. **只结算实际工作**。水泵一轮内抽水或供水成功，扣一次动力和耐久。即使水源消失，水箱余水仍可供水。
    机器按成功动作数扣动力，受可用动力和 `max-per-cycle` 共同限制。
 8. 延迟一 tick 的主线程任务用于避开放置事件重入（`schedulePipeRefresh`）或等背包操作生效（`syncLater`）。

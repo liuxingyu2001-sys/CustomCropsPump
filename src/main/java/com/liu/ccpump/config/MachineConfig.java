@@ -99,7 +99,7 @@ public record MachineConfig(
         }
     }
 
-    /** 动力无限：不消耗燃料，界面里也不显示投放槽。 */
+    /** 无限动力仍保留动力图标，点击时不扣物品。 */
     public boolean infiniteCharge() {
         return chargeCapacity <= 0;
     }

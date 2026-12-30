@@ -389,7 +389,7 @@ public final class ConfigManager {
     }
 
     private void loadDefaultCharge() {
-        fuels.put(Material.REDSTONE, 50);
+        fuels.put(Material.REDSTONE, 1);
         fuels.put(Material.LAPIS_LAZULI, 100);
         fuels.put(Material.RAW_IRON, 200);
         fuels.put(Material.RAW_GOLD, 250);

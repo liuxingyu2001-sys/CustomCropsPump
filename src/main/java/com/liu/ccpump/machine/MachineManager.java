@@ -883,6 +883,10 @@ public final class MachineManager {
                     "capacity", String.valueOf(machineConfig.chargeCapacity()));
             return 0;
         }
+        if (config.isBlockedFuel(material)) {
+            config.messages().send(player, "machine-fuel-blocked", "item", itemName(material));
+            return 0;
+        }
         Integer fuel = config.fuelValue(material);
         if (fuel == null || fuel <= 0) {
             config.messages().send(player, "machine-fuel-invalid", "item", itemName(material));
@@ -891,8 +895,8 @@ public final class MachineManager {
         if (available <= 0) {
             return 0;
         }
-        int consume = Math.min(available, (space + fuel - 1) / fuel);
-        int amount = Math.min(space, consume * fuel);
+        int consume = Math.min(available, 1 + (space - 1) / fuel);
+        int amount = (int) Math.min(space, (long) consume * fuel);
         machine.charge(machine.charge() + amount);
         config.messages().send(player, "machine-charged",
                 "amount", String.valueOf(amount),

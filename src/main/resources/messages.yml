@@ -39,7 +39,7 @@ machine-inspect: |-
   &7类型：&e{type} &7| 开关：{enabled} &7| 状态：{status}
   &7主人：&e{owner} &7| 信任人数：&e{trusted}
   &7动力：&e{charge} &7| 水量：&e{water} &7| 仓储：&e{used}/{slots}
-  &7累计处理：&e{total} &7| 累计耗电：&e{fuel}
+  &7累计处理：&e{total} &7| 累计消耗动力：&e{fuel}
   &7最近工作：&e{last}
 machine-list-header: "&7机器列表 &8[&b{page}&7/&b{pages}&8] &7共 &e{total} &7台"
 machine-list-entry: "&8- &b{world} &7{x},{y},{z} &8| &e{type} &8| {status} &8| &f{owner}"
@@ -75,8 +75,8 @@ pump-added-water: "&a已加入 &b{amount} &a单位水（{water}/{capacity}）。
 pump-charged: "&a已加入 &b{amount} &a点动力（{charge}/{capacity}）。"
 pump-charge-full: "&e动力已满（{charge}/{capacity}）。"
 pump-charge-disabled: "&7这台水泵不需要充能。"
-pump-fuel-blocked: "&c不能使用 &e{item} &c充能：铁锭/金锭可以刷取，请用粗铁、粗金、红石、青金石或钻石。"
-pump-fuel-invalid: "&c&e{item} &c不能用来充能。&7可用的燃料：红石、青金石、粗铁、粗金、钻石。"
+pump-fuel-blocked: "&c当前禁止使用 &e{item} &c补充动力。"
+pump-fuel-invalid: "&e{item} &c不能转化为动力。"
 pump-worn-out: "&c附近的水泵耐久耗尽，已经损坏了！&7掉落了一个破损水泵，用 &e8 个侦测器 &7+ &e破损水泵 &7可以在工作台修好。"
 
 # ------------------------------------------------------------
@@ -86,20 +86,16 @@ gui-title: "&8水泵"
 gui-water-name: "&b水量"
 gui-water-lore:
   - "&7当前 &b{water} &7/ &b{capacity}"
-gui-charge-name: "&c动力"
-gui-charge-lore:
-  - "&7当前 &c{charge} &7/ &c{capacity}"
-gui-charge-infinite-lore:
-  - "&7当前 &a无限"
-gui-fuel-name: "&a投放充能"
-gui-fuel-lore:
-  - "&7把燃料放进来即可充能"
-  - "&7可点光标上的那一组，"
-  - "&7也可以 shift 点击背包格子"
-  - "&8红石 / 青金石 / 粗铁 / 粗金 / 钻石"
-gui-fuel-disabled-name: "&7不需要充能"
-gui-fuel-disabled-lore:
-  - "&7这台水泵动力无限"
+# 水泵和农机共用动力按钮。独立使用新键，老服不会继续提示前往旧投放槽。
+gui-power-name: "&6&l动力"
+gui-power-lore:
+  - "&7当前 &e{charge} &7/ &e{capacity}"
+  - "{bar} &e{percent}%"
+  - ""
+  - "&7放入&c红石&7可补充动力"
+gui-power-infinite-lore:
+  - "&a无限动力"
+  - "&7无需补充，不消耗物品"
 gui-durability-name: "&6耐久"
 gui-durability-lore:
   - "&7剩余 &6{remaining} &7/ &6{max} &7（&6{percent}%&7）"
@@ -126,9 +122,9 @@ gui-close-lore:
 # ---------------- 机器（收割机/洒水机/施肥机） ----------------
 machine-charge-disabled: "&7这台机器不需要充能。"
 machine-charge-full: "&c动力已满（&e{charge}&c/&e{capacity}&c）。"
-machine-charged: "&a已充能 &e{amount}&a，当前动力 &e{charge}&7/&e{capacity}&a。"
+machine-charged: "&a已补充 &e{amount} &a点动力（&e{charge}&7/&e{capacity}&a）。"
 machine-fuel-blocked: "&c这个物品被禁止当作燃料。"
-machine-fuel-invalid: "&c这个物品不能用来充能，可用的燃料见 &e/ccpump help&c。"
+machine-fuel-invalid: "&c这个物品不能转化为动力。"
 machine-water-full: "&c水箱已经满了（&e{water}&c/&e{capacity}&c）。"
 machine-water-added: "&a已加水 &e{amount}&a，当前水量 &e{water}&7/&e{capacity}&a。"
 machine-fertilizer-invalid: "&c这里只能放 CustomCrops 的肥料。"
@@ -156,21 +152,6 @@ gui-machine-state-off-name: "&c已停机"
 gui-machine-toggle-lore:
   - "&7点击切换运行/停机"
   - "&7停机时不消耗动力"
-gui-machine-charge-name: "&6动力"
-gui-machine-charge-lore:
-  - "&7当前 &e{charge} &7/ &e{capacity}"
-  - "&8{bar}"
-  - "&7把燃料放进左边的投放槽充能"
-gui-machine-charge-infinite-lore:
-  - "&7这台机器不需要充能"
-gui-machine-fuel-name: "&a投放充能"
-gui-machine-fuel-lore:
-  - "&7当前 &e{charge} &7/ &e{capacity}"
-  - "&7把燃料直接点到这一格"
-  - "&7只消耗用得上的数量"
-gui-machine-fuel-disabled-name: "&7不用充能"
-gui-machine-fuel-disabled-lore:
-  - "&7这台机器没有动力消耗"
 gui-machine-water-name: "&b水箱"
 gui-machine-water-lore:
   - "&7当前 &e{water} &7/ &e{capacity}"
@@ -193,7 +174,7 @@ gui-machine-status-lore:
   - "&7主人：&e{owner}"
   - "&7按现有动力还能处理 &e{times} &7次"
   - "&7最近一次处理 &e{last} &7个目标"
-  - "&7累计处理 &e{total} &7个，共耗电 &e{fuel}"
+  - "&7累计处理 &e{total} &7个，共消耗 &e{fuel} &7点动力"
 gui-machine-close-name: "&c关闭"
 gui-machine-close-lore:
   - "&7点击关闭界面"

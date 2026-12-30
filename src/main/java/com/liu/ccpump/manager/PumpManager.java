@@ -288,6 +288,10 @@ public final class PumpManager {
                     "capacity", String.valueOf(pumpConfig.chargeCapacity()));
             return 0;
         }
+        if (config.isBlockedFuel(material)) {
+            config.messages().send(player, "pump-fuel-blocked", "item", itemName(material));
+            return 0;
+        }
         Integer fuel = config.fuelValue(material);
         if (fuel == null || fuel <= 0) {
             config.messages().send(player, "pump-fuel-invalid", "item", itemName(material));
@@ -297,8 +301,8 @@ public final class PumpManager {
             return 0;
         }
 
-        int consume = Math.min(available, (space + fuel - 1) / fuel);
-        int amount = Math.min(space, consume * fuel);
+        int consume = Math.min(available, 1 + (space - 1) / fuel);
+        int amount = (int) Math.min(space, (long) consume * fuel);
         pump.charge(pump.charge() + amount);
 
         config.messages().send(player, "pump-charged",

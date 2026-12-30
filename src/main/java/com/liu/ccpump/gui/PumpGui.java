@@ -8,7 +8,6 @@ import com.liu.ccpump.data.PumpInstance;
 import com.liu.ccpump.util.GuiItems;
 import com.liu.ccpump.util.Messages;
 import org.bukkit.Bukkit;
-import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -18,31 +17,20 @@ import org.bukkit.inventory.ItemStack;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * 水泵右键打开的界面：显示水量、动力、管网、水源，并提供开关按钮与充能投放槽。
- */
+/** 水泵以动力为中心，左列显示水源和水量，右列显示管网和耐久。 */
 public final class PumpGui {
 
     private static final int SIZE = 27;
-    private static final int SLOT_TOGGLE = 4;
-    private static final int SLOT_WATER = 10;
-    private static final int SLOT_CHARGE = 12;
-    private static final int SLOT_NETWORK = 14;
-    private static final int SLOT_SOURCE = 16;
-    /**
-     * 投放槽：把燃料放进来就立刻充能。
-     *
-     * <p>水泵是方块，手持红石右键时原版会先把方块摆到相邻位置，
-     * 充电轮不到，所以充能改成在界面里投放燃料。
-     */
-    private static final int SLOT_FUEL = 22;
-    /** 耐久：显示剩余百分比和进度条。 */
-    private static final int SLOT_DURABILITY = 20;
-    private static final int SLOT_CLOSE = 26;
+    private static final int SLOT_SOURCE = 2;
+    private static final int SLOT_NETWORK = 6;
+    private static final int SLOT_TOGGLE = 10;
+    static final int SLOT_CHARGE = 13;
+    private static final int SLOT_CLOSE = 16;
+    private static final int SLOT_WATER = 20;
+    private static final int SLOT_DURABILITY = 24;
 
     private final CustomCropsPumpPlugin plugin;
     private final Map<UUID, PumpGuiHolder> viewers = new HashMap<>();
@@ -97,24 +85,13 @@ public final class PumpGui {
     public void handleClick(Player player, PumpGuiHolder holder, InventoryClickEvent event) {
         int slot = event.getRawSlot();
         int topSize = event.getView().getTopInventory().getSize();
-        if (slot >= topSize) {
-            // 背包格子：只有 shift 点击会被转到这里，等于“往投放槽里投燃料”
-            if (event.getClick().isShiftClick()) {
-                handleFuel(player, holder, event);
-            }
-            return;
-        }
+        boolean backpack = slot >= topSize;
+        if (backpack ? !PowerButton.shiftClick(event) : !PowerButton.ordinaryClick(event)) return;
         if (slot == SLOT_CLOSE) {
             player.closeInventory();
             return;
         }
-        if (slot == SLOT_FUEL) {
-            handleFuel(player, holder, event);
-            return;
-        }
-        if (slot != SLOT_TOGGLE) {
-            return;
-        }
+        if (!backpack && slot != SLOT_CHARGE && slot != SLOT_TOGGLE) return;
         PumpInstance pump = plugin.pumpManager().pumpAt(holder.key());
         if (pump == null) {
             player.closeInventory();
@@ -126,6 +103,12 @@ public final class PumpGui {
         }
         if (!player.hasPermission("customcropspump.use")) {
             plugin.configManager().messages().send(player, "no-permission");
+            return;
+        }
+        if (backpack || slot == SLOT_CHARGE) {
+            PowerButton.deposit(player, event, SLOT_CHARGE, stack -> plugin.pumpManager()
+                    .chargeWithFuel(player, pump, pumpConfig, stack.getType(), stack.getAmount()));
+            render(holder);
             return;
         }
         if (!pumpConfig.allowToggle()) {
@@ -133,89 +116,6 @@ public final class PumpGui {
             return;
         }
         plugin.pumpManager().togglePump(player, pump);
-        render(holder);
-    }
-
-    /**
-     * 投放槽充能。
-     *
-     * <p>槽位本身不放东西：物品进来就按需要量消耗掉，所以这里先把点击
-     * 事件取消掉，再手动扣物品，避免槽位里残留一份“影子物品”。
-     *
-     * <p>两种投放方式都支持：
-     * <ul>
-     *   <li>正常点击：用光标上拿着的那一组；</li>
-     *   <li>shift 点击背包格子：用被点击的那一格（整个界面只有投放槽可以
-     *       这样投，其它格子仍然禁止 shift）。</li>
-     * </ul>
-     */
-    private void handleFuel(Player player, PumpGuiHolder holder, InventoryClickEvent event) {
-        PumpInstance pump = plugin.pumpManager().pumpAt(holder.key());
-        if (pump == null) {
-            player.closeInventory();
-            return;
-        }
-        PumpConfig pumpConfig = plugin.configManager().pump(pump.typeKey());
-        if (pumpConfig == null) {
-            return;
-        }
-        if (!player.hasPermission("customcropspump.use")) {
-            plugin.configManager().messages().send(player, "no-permission");
-            return;
-        }
-
-        boolean fromInventory = false;
-        ItemStack offered = event.getCursor();
-        if (offered == null || offered.getType().isAir()) {
-            if (!event.getClick().isShiftClick()) {
-                // 空手点投放槽：什么都不做（不能把槽位里那个提示图标当成燃料）
-                return;
-            }
-            offered = event.getCurrentItem();
-            fromInventory = true;
-        }
-        if (offered == null || offered.getType().isAir()) {
-            return;
-        }
-
-        Material material = offered.getType();
-        Messages messages = plugin.configManager().messages();
-        if (plugin.configManager().isBlockedFuel(material)) {
-            messages.send(player, "pump-fuel-blocked", "item", material.name().toLowerCase(Locale.ROOT));
-            return;
-        }
-        if (plugin.configManager().fuelValue(material) == null) {
-            messages.send(player, "pump-fuel-invalid",
-                    "item", material.name().toLowerCase(Locale.ROOT));
-            return;
-        }
-
-        int consumed = plugin.pumpManager().chargeWithFuel(player, pump, pumpConfig,
-                material, offered.getAmount());
-        if (consumed <= 0) {
-            render(holder);
-            return;
-        }
-
-        if (player.getGameMode() == GameMode.CREATIVE) {
-            // 创造模式充能不消耗物品：只刷新界面，不动光标/背包
-            render(holder);
-            return;
-        }
-
-        int remaining = offered.getAmount() - consumed;
-        ItemStack left = null;
-        if (remaining > 0) {
-            left = offered.clone();
-            left.setAmount(remaining);
-        }
-        if (fromInventory) {
-            // 直接写玩家背包：shift 点击的事件已经取消，走 event.setCurrentItem
-            // 客户端有时不会同步
-            player.getInventory().setItem(event.getSlot(), left);
-        } else {
-            player.setItemOnCursor(left);
-        }
         render(holder);
     }
 
@@ -264,6 +164,10 @@ public final class PumpGui {
             inventory.setItem(slot, filler);
         }
 
+        ItemStack accent = GuiItems.item(Material.ORANGE_STAINED_GLASS_PANE, " ", List.of());
+        inventory.setItem(SLOT_CHARGE - 1, accent);
+        inventory.setItem(SLOT_CHARGE + 1, accent);
+
         Network network = plugin.pumpManager().networkOf(holder.key());
 
         inventory.setItem(SLOT_WATER, GuiItems.item(Material.WATER_BUCKET,
@@ -272,17 +176,7 @@ public final class PumpGui {
                         "water", String.valueOf(pump.water()),
                         "capacity", String.valueOf(pumpConfig.capacity()))));
 
-        if (pumpConfig.chargeCapacity() <= 0) {
-            inventory.setItem(SLOT_CHARGE, GuiItems.item(Material.REDSTONE,
-                    messages.text("gui-charge-name"),
-                    messages.list("gui-charge-infinite-lore")));
-        } else {
-            inventory.setItem(SLOT_CHARGE, GuiItems.item(Material.REDSTONE,
-                    messages.text("gui-charge-name"),
-                    messages.list("gui-charge-lore",
-                            "charge", String.valueOf(pump.charge()),
-                            "capacity", String.valueOf(pumpConfig.chargeCapacity()))));
-        }
+        inventory.setItem(SLOT_CHARGE, PowerButton.icon(messages, pump.charge(), pumpConfig.chargeCapacity()));
 
         inventory.setItem(SLOT_NETWORK, GuiItems.item(Material.HOPPER,
                 messages.text("gui-network-name"),
@@ -298,16 +192,6 @@ public final class PumpGui {
                 messages.list("gui-source-lore", "source", source)));
 
         renderDurability(inventory, messages, pump, pumpConfig);
-
-        if (pumpConfig.chargeCapacity() <= 0) {
-            inventory.setItem(SLOT_FUEL, GuiItems.item(Material.GRAY_STAINED_GLASS_PANE,
-                    messages.text("gui-fuel-disabled-name"),
-                    messages.list("gui-fuel-disabled-lore")));
-        } else {
-            inventory.setItem(SLOT_FUEL, GuiItems.item(Material.HOPPER,
-                    messages.text("gui-fuel-name"),
-                    messages.list("gui-fuel-lore")));
-        }
 
         boolean enabled = pump.enabled();
         inventory.setItem(SLOT_TOGGLE, GuiItems.item(enabled ? Material.LIME_DYE : Material.GRAY_DYE,

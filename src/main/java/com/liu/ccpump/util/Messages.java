@@ -59,16 +59,16 @@ public final class Messages {
      * 带前缀的完整消息（原始 & 颜色代码）。
      */
     public String message(String key, String... placeholders) {
-        String raw = config.getString(key, key);
-        return prefix + apply(raw, placeholders);
+        return prefix + text(key, placeholders);
     }
 
     /**
      * 只取消息正文（原始 & 颜色代码），便于嵌入其他消息。
      */
     public String text(String key, String... placeholders) {
-        String raw = config.getString(key, key);
-        return apply(raw, placeholders);
+        // 带显式兜底值的 getString 会跳过 defaults，导致老服首次升级时显示刚补写的键名。
+        String raw = config.getString(key);
+        return apply(raw == null ? key : raw, placeholders);
     }
 
     /**

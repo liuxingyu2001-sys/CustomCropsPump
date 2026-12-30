@@ -30,7 +30,7 @@ import java.util.UUID;
  * 机器界面：三种机器共用一个界面，控制区固定，下面是各自的仓储区。
  *
  * <pre>
- *  0 开关    2 投放充能    4 储能    6 水箱/仓储    8 关闭
+ *  0 开关    2 运行状态    4 动力    6 水箱/仓储    8 关闭
  *  9.. 仓储区（收割机=收获物，施肥机=肥料，洒水机没有）
  * </pre>
  *
@@ -43,10 +43,9 @@ import java.util.UUID;
 public final class MachineGui {
 
     public static final int SLOT_TOGGLE = 0;
-    public static final int SLOT_FUEL = 2;
+    public static final int SLOT_STATUS = 2;
     public static final int SLOT_CHARGE = 4;
     public static final int SLOT_INFO = 6;
-    public static final int SLOT_STATUS = 7;
     public static final int SLOT_CLOSE = 8;
     public static final int BUFFER_START = 9;
 
@@ -75,8 +74,8 @@ public final class MachineGui {
     }
 
     public static int size(MachineData machine) {
-        int rows = Math.max(2, (machine.bufferSlots() + 8) / 9);
-        return 9 + rows * 9;
+        // 无仓储时仅保留控制行。最后一行不足九格的部分仍由填充物封住。
+        return BUFFER_START + ((machine.bufferSlots() + 8) / 9) * 9;
     }
 
     // ------------------------------------------------------------------
@@ -306,25 +305,28 @@ public final class MachineGui {
         int raw = event.getRawSlot();
         int topSize = event.getView().getTopInventory().getSize();
 
-        if (raw >= topSize) {
-            // 玩家背包：只处理 shift 点击（等于“往机器里塞东西”）
-            if (!event.getClick().isShiftClick()) {
-                return;
-            }
+        // 双击背包会跨整个窗口收集同类物品，必须挡住，避免吸走红石或水桶图标。
+        if (event.getAction() == InventoryAction.COLLECT_TO_CURSOR) {
             event.setCancelled(true);
-            if (!machineConfig.acceptsInput()) {
-                return;
-            }
+            return;
+        }
+        if (raw >= topSize) {
+            if (!PowerButton.shiftClick(event)) return;
+            event.setCancelled(true);
             ItemStack current = event.getCurrentItem();
-            if (!validInput(machineConfig, current)) {
+            if (current == null || current.getType().isAir()) return;
+            // 自定义肥料可能也使用红石等基础材质，优先沿用施肥机的入仓行为。
+            if (validInput(machineConfig, current)) {
+                ItemStack leftover = insertIntoView(machine, current);
+                player.getInventory().setItem(event.getSlot(), leftover);
+                renderControls(holder, machine, machineConfig);
+            } else if (machineConfig.kind() == MachineKind.FERTILIZER
+                    && plugin.configManager().fuelValue(current.getType()) == null
+                    && !plugin.configManager().isBlockedFuel(current.getType())) {
                 messages.send(player, "machine-fertilizer-invalid");
-                return;
+            } else {
+                charge(player, holder, machineConfig, event);
             }
-            ItemStack leftover = insertIntoView(machine, current);
-            if (event.getClickedInventory() != null) {
-                event.getClickedInventory().setItem(event.getSlot(), leftover);
-            }
-            renderControls(holder, machine, machineConfig);
             return;
         }
 
@@ -353,8 +355,13 @@ public final class MachineGui {
         }
 
         event.setCancelled(true);
+        if (!PowerButton.ordinaryClick(event)) return;
         if (raw == SLOT_CLOSE) {
             player.closeInventory();
+            return;
+        }
+        if (raw == SLOT_CHARGE) {
+            charge(player, holder, machineConfig, event);
             return;
         }
         if (!player.hasPermission("customcropspump.use")) {
@@ -364,10 +371,6 @@ public final class MachineGui {
         if (raw == SLOT_TOGGLE) {
             machine.enabled(!machine.enabled());
             renderControls(holder, machine, machineConfig);
-            return;
-        }
-        if (raw == SLOT_FUEL) {
-            handleFuel(player, machine, machineConfig, event);
             return;
         }
         if (raw == SLOT_INFO && machineConfig.kind() == MachineKind.SPRINKLER) {
@@ -396,6 +399,10 @@ public final class MachineGui {
             event.setCancelled(true);
             return;
         }
+        if (!plugin.machineManager().canUse(player, machine)) {
+            event.setCancelled(true);
+            return;
+        }
         int topSize = event.getView().getTopInventory().getSize();
         boolean touchesTop = event.getRawSlots().stream().anyMatch(slot -> slot < topSize);
         if (!touchesTop) {
@@ -421,44 +428,15 @@ public final class MachineGui {
     // 充能 / 加水
     // ------------------------------------------------------------------
 
-    private void handleFuel(Player player, MachineData machine, MachineConfig machineConfig,
-                            InventoryClickEvent event) {
-        if (machineConfig.infiniteCharge()) {
+    private void charge(Player player, MachineGuiHolder holder, MachineConfig config, InventoryClickEvent event) {
+        if (!player.hasPermission("customcropspump.use")) {
+            plugin.configManager().messages().send(player, "no-permission");
             return;
         }
-        // 投放槽是虚拟槽：只认鼠标光标上的物品。
-        // （背包 shift 点击在 handleClick 里已经被截住了，这里拿不到背包物品）
-        ItemStack offered = event.getCursor();
-        if (offered == null || offered.getType().isAir()) {
-            return;
-        }
-        Material material = offered.getType();
-        Messages messages = plugin.configManager().messages();
-        if (plugin.configManager().isBlockedFuel(material)) {
-            messages.send(player, "machine-fuel-blocked", "item", material.name().toLowerCase(java.util.Locale.ROOT));
-            return;
-        }
-        if (plugin.configManager().fuelValue(material) == null) {
-            messages.send(player, "machine-fuel-invalid",
-                    "item", material.name().toLowerCase(java.util.Locale.ROOT));
-            return;
-        }
-        int consumed = plugin.machineManager().chargeWithFuel(player, machine, machineConfig,
-                material, offered.getAmount());
-        if (consumed <= 0) {
-            renderControls(player, machine, machineConfig);
-            return;
-        }
-        if (player.getGameMode() != GameMode.CREATIVE) {
-            int remaining = offered.getAmount() - consumed;
-            ItemStack left = null;
-            if (remaining > 0) {
-                left = offered.clone();
-                left.setAmount(remaining);
-            }
-            player.setItemOnCursor(left);
-        }
-        renderControls(player, machine, machineConfig);
+        MachineData machine = holder.machine();
+        PowerButton.deposit(player, event, SLOT_CHARGE, stack -> plugin.machineManager()
+                .chargeWithFuel(player, machine, config, stack.getType(), stack.getAmount()));
+        renderControls(holder, machine, config);
     }
 
     private void handleWater(Player player, MachineData machine, MachineConfig machineConfig,
@@ -503,6 +481,9 @@ public final class MachineGui {
         for (int slot = 0; slot < inventory.getSize(); slot++) {
             inventory.setItem(slot, filler);
         }
+        ItemStack accent = GuiItems.item(Material.ORANGE_STAINED_GLASS_PANE, " ", List.of());
+        inventory.setItem(SLOT_CHARGE - 1, accent);
+        inventory.setItem(SLOT_CHARGE + 1, accent);
         int slots = Math.min(machine.bufferSlots(), inventory.getSize() - BUFFER_START);
         for (int index = 0; index < slots; index++) {
             ItemStack stack = index < machine.buffer().length ? machine.buffer()[index] : null;
@@ -524,33 +505,7 @@ public final class MachineGui {
                 messages.text(enabled ? "gui-machine-state-on-name" : "gui-machine-state-off-name"),
                 messages.list("gui-machine-toggle-lore")));
 
-        if (machineConfig.infiniteCharge()) {
-            inventory.setItem(SLOT_FUEL, GuiItems.item(Material.GRAY_STAINED_GLASS_PANE,
-                    messages.text("gui-machine-fuel-disabled-name"),
-                    messages.list("gui-machine-fuel-disabled-lore")));
-        } else {
-            inventory.setItem(SLOT_FUEL, GuiItems.item(Material.HOPPER,
-                    messages.text("gui-machine-fuel-name"),
-                    messages.list("gui-machine-fuel-lore",
-                            "charge", String.valueOf(machine.charge()),
-                            "capacity", String.valueOf(machineConfig.chargeCapacity()))));
-        }
-
-        int percent = machineConfig.infiniteCharge() ? 100
-                : (int) Math.round(machine.charge() * 100.0D / Math.max(1, machineConfig.chargeCapacity()));
-        if (machineConfig.infiniteCharge()) {
-            inventory.setItem(SLOT_CHARGE, GuiItems.item(Material.REDSTONE,
-                    messages.text("gui-machine-charge-name"),
-                    messages.list("gui-machine-charge-infinite-lore")));
-        } else {
-            inventory.setItem(SLOT_CHARGE, GuiItems.item(Material.REDSTONE,
-                    messages.text("gui-machine-charge-name"),
-                    messages.list("gui-machine-charge-lore",
-                            "charge", String.valueOf(machine.charge()),
-                            "capacity", String.valueOf(machineConfig.chargeCapacity()),
-                            "percent", String.valueOf(percent),
-                            "bar", GuiItems.bar(percent))));
-        }
+        inventory.setItem(SLOT_CHARGE, PowerButton.icon(messages, machine.charge(), machineConfig.chargeCapacity()));
 
         if (machineConfig.kind() == MachineKind.SPRINKLER) {
             int waterPercent = (int) Math.round(machine.water() * 100.0D

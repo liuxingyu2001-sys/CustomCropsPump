@@ -47,13 +47,14 @@ craftengine-pack:
 # 03  通用燃料 · 水泵和三种农机共用
 # ============================================================
 
-# 在设备界面投放燃料。item 填原版物品 ID，amount 为每件提供的动力点数（至少 1）。
+# 拿起红石粉点击界面中央的“动力”即可补充动力，也可 Shift 点击背包里的燃料。
+# item 填原版物品 ID，amount 为每件提供的动力点数（至少 1）。
 # 超过设备动力上限的部分不保留。设备的 charge-capacity 设为 0 可免充能。
 charge:
   fuels:
-    redstone:       # 红石粉
+    redstone:       # 红石粉，默认每个提供 1 点动力
       item: minecraft:redstone
-      amount: 5
+      amount: 1
     lapis_lazuli:   # 青金石
       item: minecraft:lapis_lazuli
       amount: 15

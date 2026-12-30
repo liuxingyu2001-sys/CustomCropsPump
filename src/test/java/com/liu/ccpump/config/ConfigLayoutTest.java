@@ -29,6 +29,13 @@ class ConfigLayoutTest {
         }
     }
 
+    @Test void redstoneDefaultsToOneButCustomRatesSurviveMigration() throws Exception {
+        String key = "charge.fuels.redstone.amount";
+        assertEquals(1, parse(template).getInt(key));
+        String migrated = migrate("charge:\n  fuels:\n    redstone:\n      amount: 7\n");
+        assertEquals(7, parse(migrated).getInt(key));
+    }
+
     @Test void migratesValuesInTemplateOrderAndReplacesObsoleteComments() throws Exception {
         String result = migrate("""
                 # 旧版标题

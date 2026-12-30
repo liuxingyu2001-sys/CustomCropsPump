@@ -5,6 +5,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
@@ -25,20 +26,15 @@ public final class PumpGuiListener implements Listener {
         if (!(event.getView().getTopInventory().getHolder() instanceof PumpGuiHolder holder)) {
             return;
         }
-        int rawSlot = event.getRawSlot();
-        int topSize = event.getView().getTopInventory().getSize();
-        if (rawSlot < topSize) {
+        // 双击背包也可能跨窗口取走动力图标。
+        if (event.getAction() == InventoryAction.COLLECT_TO_CURSOR) {
             event.setCancelled(true);
-            if (!(event.getWhoClicked() instanceof Player player)) {
-                return;
-            }
-            plugin.gui().handleClick(player, holder, event);
-        } else if (event.getClick().isShiftClick()) {
-            // 禁止 shift 把物品塞进界面；只有投放槽例外（它会把燃料吃掉充能）
-            event.setCancelled(true);
-            if (!(event.getWhoClicked() instanceof Player player)) {
-                return;
-            }
+            return;
+        }
+        if (event.getRawSlot() >= event.getView().getTopInventory().getSize()
+                && !PowerButton.shiftClick(event)) return;
+        event.setCancelled(true);
+        if (event.getWhoClicked() instanceof Player player) {
             plugin.gui().handleClick(player, holder, event);
         }
     }
